@@ -20,21 +20,8 @@
 <div class="grid2">
 <section class="card">
   <h2>Akses layanan</h2>
-  <p id="hermes-link">
-    {% if inst.hermes_url %}
-      <a class="svc-link" href="{{inst.hermes_url}}" target="_blank" rel="noopener">Buka Hermes ↗</a>
-    {% else %}
-      <a class="svc-link" href="http://127.0.0.1:{{inst.hermes_port}}" target="_blank" rel="noopener">Buka Hermes (Lokal :{{inst.hermes_port}}) ↗</a>
-    {% endif %}
-  </p>
-  <p id="router-link">
-    {% if inst.router_url %}
-      <a class="svc-link" href="{{inst.router_url}}/dashboard" target="_blank" rel="noopener">Buka 9Router ↗</a>
-    {% else %}
-      <a class="svc-link" href="http://127.0.0.1:{{inst.router_port}}/dashboard" target="_blank" rel="noopener">Buka 9Router (Lokal :{{inst.router_port}}) ↗</a>
-    {% endif %}
-  </p>
-
+  <p id="hermes-link">{% if inst.hermes_url %}<a class="svc-link" href="{{inst.hermes_url}}" target="_blank" rel="noopener">Buka Hermes ↗</a>{% else %}Menyiapkan alamat Hermes…{% endif %}</p>
+  <p id="router-link">{% if inst.router_url %}<a class="svc-link" href="{{inst.router_url}}/dashboard" target="_blank" rel="noopener">Buka 9Router ↗</a>{% else %}Menyiapkan alamat 9Router…{% endif %}</p>
 
   <!-- Kredensial ditempatkan di antara link layanan dan kontrol instance; data tetap tersembunyi di dalam akordion -->
   <details class="service-creds" style="margin:14px 0;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.02);padding:0 12px">
@@ -224,7 +211,10 @@ async function pollSetup(){
 }
 
 let currentLogTarget='hermes';
-let latestLogs={hermes:`{{d.logs_hermes}}`, '9router':`{{d.logs_router}}`};
+let latestLogs={
+  hermes: {{ d.logs_hermes|tojson }},
+  '9router': {{ d.logs_router|tojson }}
+};
 
 function switchLogTarget(target){
   currentLogTarget=target;
@@ -418,18 +408,25 @@ async function poll(kind){
 // Kredensial tetap tersembunyi dalam akordion. Saat dibuka pertama kali, ambil data melalui API aman.
 let serviceCreds=document.querySelector('details.service-creds');
 if(serviceCreds){
-  serviceCreds.addEventListener('toggle', async function(){
+  async function loadInstanceCredentials(force=false){
     let p=document.getElementById('creds');
-    if(!this.open || !p || p.dataset.loaded==='1') return;
+    if(!p) return;
+    if(!serviceCreds.open) return;
+    if(!force && p.dataset.loaded==='1') return;
     try{
       p.textContent='Memuat kredensial…';
       let x=await api(`/i/${slug}/credentials`,{method:'POST'});
       p.textContent=`Hermes: ${x.hermes_username} / ${x.hermes_password}\n9Router admin: ${x.router_password}`;
       p.dataset.loaded='1';
     }catch(err){
+      p.dataset.loaded='';
       p.textContent=`Gagal memuat kredensial: ${err.message}`;
     }
-  });
+  }
+  serviceCreds.addEventListener('toggle', () => loadInstanceCredentials(false));
+  if(serviceCreds.open){
+    loadInstanceCredentials(false);
+  }
 }
 
 // Version check handler untuk user dashboard
