@@ -23,23 +23,8 @@ import docker_ops
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTANCES_DIR = os.path.join(BASE_DIR, "instances")
 DB_PATH = os.path.join(BASE_DIR, "panel.db")
-# Prioritaskan image lokal jika ada, atau fallback ke official image di Docker Hub
-def _resolve_default_hermes_image() -> str:
-    env_img = os.environ.get("DM_HERMES_IMAGE")
-    if env_img:
-        return env_img
-    # Jika image local/hermes-agent-dockerman:latest sudah ter-build di mesin ini
-    if docker_ops.has_image("local/hermes-agent-dockerman:latest"):
-        return "local/hermes-agent-dockerman:latest"
-    # Fallback ke image resmi Docker Hub publik (siap di-pull di Windows/Linux mana pun)
-    return "nousresearch/hermes-agent:latest"
-
-def _resolve_default_router_image() -> str:
-    return os.environ.get("DM_ROUTER_IMAGE", "decolua/9router:latest")
-
-HERMES_IMAGE = _resolve_default_hermes_image()
-ROUTER_IMAGE = _resolve_default_router_image()
-
+HERMES_IMAGE = os.environ.get("DM_HERMES_IMAGE", "local/hermes-agent-dockerman:latest")
+ROUTER_IMAGE = os.environ.get("DM_ROUTER_IMAGE", "decolua/9router:latest")
 DEFAULT_LIMITS = ("1.00", "1500m", "8G")  # CPU, RAM, writable layer
 # Batas atas pemindaian port berpasangan (hermes, router).
 PORT_SCAN_CEILING = 29998
@@ -60,6 +45,7 @@ COMPOSE_TEMPLATE = """services:
       HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
       HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: "{dash_password}"
       HERMES_DASHBOARD_BASIC_AUTH_SECRET: "{auth_secret}"
+      HERMES_PYTHON: "/opt/hermes/.venv/bin/python"
     command: ["gateway", "run"]
     cpus: '{cpu_limit}'
     mem_limit: {memory_limit}
@@ -232,26 +218,7 @@ CREATE TABLE IF NOT EXISTS pricing_plans(
             )
 
 
-        # Buat akun admin default jika database baru pertama kali diinisialisasi
-        user_count = c.execute("SELECT COUNT(*) as count FROM users").fetchone()["count"]
-        if user_count == 0:
-            from werkzeug.security import generate_password_hash
-            default_admin = "admin"
-            default_pass = "admin123"
-            h = generate_password_hash(default_pass)
-            c.execute(
-                "INSERT INTO users (username, password_hash, role, is_active, created_at) VALUES (?, ?, 'admin', 1, ?)",
-                (default_admin, h, now())
-            )
-            print(f"\n========================================================")
-            print(f" [INFO] Akun Administrator Pertama Dibuat:")
-            print(f"        Username : {default_admin}")
-            print(f"        Password : {default_pass}")
-            print(f"        (Ganti password Anda setelah login di menu Akun)")
-            print(f"========================================================\n")
-
         # Migrasi ringan untuk database yang dibuat sebelum kolom tunnel/plan ada.
-
         columns = {r["name"] for r in c.execute("PRAGMA table_info(instances)")}
         for name, default in (("hermes_url", "''"), ("router_url", "''"),
                               ("cpu_limit", "'1.00'"), ("memory_limit", "'1500m'"),
@@ -768,6 +735,10 @@ def create_instance(slug: str, owner_id: int, dash_password: str | None = None,
              ctx["auth_secret"], created, cpu_limit, memory_limit, storage_limit, expires_at))
     if not r["ok"]:
         raise RuntimeError(f"compose up gagal: {r['err'][:300]}")
+    try:
+        docker_ops.ensure_container_terminal_env(slug)
+    except Exception:
+        pass
     return {"slug": slug, "hermes_port": hp, "router_port": rp, "expires_at": expires_at, **{k: ctx[k] for k in ("dash_password", "router_password")}}
 
 
@@ -845,12 +816,20 @@ def instance_action(slug: str, action: str) -> dict:
         r = docker_ops.compose(d, "start", timeout=180)
         if r["ok"]:
             _ensure_all_up(slug)
+            try:
+                docker_ops.ensure_container_terminal_env(slug)
+            except Exception:
+                pass
         new_status = _real_status(slug) if r["ok"] else "error"
     elif action == "restart":
         docker_ops.compose(d, "stop", timeout=120)
         r = docker_ops.compose(d, "start", timeout=180)
         if r["ok"]:
             _ensure_all_up(slug)
+            try:
+                docker_ops.ensure_container_terminal_env(slug)
+            except Exception:
+                pass
         new_status = _real_status(slug) if r["ok"] else "error"
     else:
         raise ValueError("aksi tidak valid")
@@ -875,11 +854,30 @@ def update_instance_containers(slug: str) -> dict:
     if not os.path.exists(compose_path):
         raise RuntimeError("File compose.yaml instance tidak ditemukan")
 
+    # Pastikan HERMES_PYTHON mengarah ke venv interpreter agar TUI chat web tidak crash
+    try:
+        with open(compose_path, "r", encoding="utf-8") as f:
+            c_text = f.read()
+        if "HERMES_PYTHON" not in c_text and "HERMES_DASHBOARD_BASIC_AUTH_SECRET" in c_text:
+            c_text = re.sub(
+                r'(HERMES_DASHBOARD_BASIC_AUTH_SECRET:[^\n]+)',
+                r'\1\n      HERMES_PYTHON: /opt/hermes/.venv/bin/python',
+                c_text
+            )
+            with open(compose_path, "w", encoding="utf-8") as f:
+                f.write(c_text)
+    except Exception:
+        pass
+
     # 1. Hentikan dan recreate container via compose (down lalu up -d)
     docker_ops.compose(d, "down", timeout=180)
     r = docker_ops.compose(d, "up", "-d", timeout=300)
     if r["ok"]:
         _ensure_all_up(slug)
+        try:
+            docker_ops.ensure_container_terminal_env(slug)
+        except Exception:
+            pass
     new_status = _real_status(slug) if r["ok"] else "error"
     with db() as c:
         c.execute("UPDATE instances SET status=? WHERE slug=?", (new_status, slug))
@@ -947,19 +945,10 @@ def get_git_upstream_version() -> dict:
     hermes_repo_dir = "/home/malik/docker-ai-stack/hermes-agent"
     local_commit = "unknown"
     local_time = ""
-    # 1. Cek folder source lokal jika ada (server Linux dev/host)
     if os.path.exists(hermes_repo_dir):
         r = docker_ops._run(["git", "-C", hermes_repo_dir, "log", "-1", "--format=%h - %s (%ci)"])
         if r["ok"] and r["out"].strip():
             local_commit = r["out"].strip()
-    else:
-        # 2. Jika di Windows atau standalone host, ambil info dari Docker image yang terpasang
-        h_inspect = _inspect_image_id(HERMES_IMAGE, is_container=False)
-        if h_inspect:
-            parts = h_inspect.split()
-            sha = parts[0][:19] if parts else ""
-            created = parts[-1][:16].replace("T", " ") if len(parts) >= 2 else ""
-            local_commit = f"Docker Image ({sha}) {created}"
 
     # Remote check via API Github (timeout cepat 3 detik)
     remote_commit = "sama dengan lokal"
@@ -980,7 +969,6 @@ def get_git_upstream_version() -> dict:
         "remote_commit": remote_commit,
         "remote_sha": remote_sha
     }
-
 
 
 def get_instance_version_info(slug: str) -> dict:
@@ -1026,7 +1014,7 @@ def get_instance_version_info(slug: str) -> dict:
 
 
 def trigger_hermes_seed_rebuild_async() -> dict:
-    """Memulai update / build image bibit Hermes di background thread."""
+    """Memulai build image bibit Hermes di background thread agar tidak terkena Cloudflare Timeout 524."""
     with _seed_build_lock:
         if _seed_build_state["running"]:
             return {"ok": False, "message": "Proses update image bibit sedang berjalan di background."}
@@ -1034,19 +1022,40 @@ def trigger_hermes_seed_rebuild_async() -> dict:
         _seed_build_state["service"] = "hermes"
         _seed_build_state["started_at"] = now()
         _seed_build_state["ok"] = None
-        _seed_build_state["message"] = "Sedang mengupdate image bibit Hermes..."
+        _seed_build_state["message"] = "Sedang menarik source code git & me-rebuild Docker image..."
 
     def _worker():
         hermes_repo_dir = "/home/malik/docker-ai-stack/hermes-agent"
         try:
-            # 1. Jika folder source code lokal ada, lakukan git pull dan docker build
-            if os.path.exists(hermes_repo_dir):
-                docker_ops._run(["git", "-C", hermes_repo_dir, "pull", "origin", "main"], timeout=180)
-                res = docker_ops._run([docker_ops.DOCKER_BIN, "build", "-t", HERMES_IMAGE, hermes_repo_dir], timeout=900)
-            else:
-                # 2. Di Windows / host standalone tanpa folder source, langsung pull image resmi dari Docker Hub
-                res = docker_ops._run([docker_ops.DOCKER_BIN, "pull", HERMES_IMAGE], timeout=900)
+            # 1. Fetch & reset git ke upstream terbaru secara bersih
+            with _seed_build_lock:
+                _seed_build_state["message"] = "Menarik commit terbaru dari git upstream..."
+            r_fetch = docker_ops._run(["git", "-C", hermes_repo_dir, "fetch", "origin", "main"], timeout=180)
+            if not r_fetch.get("ok"):
+                raise RuntimeError(f"Gagal git fetch upstream: {r_fetch.get('err') or r_fetch.get('out')}")
+            r_reset = docker_ops._run(["git", "-C", hermes_repo_dir, "reset", "--hard", "origin/main"], timeout=60)
+            if not r_reset.get("ok"):
+                raise RuntimeError(f"Gagal git reset upstream: {r_reset.get('err') or r_reset.get('out')}")
 
+            # 2. Patch octal chmod & inject antigravity/agy & HERMES_PYTHON
+            df_path = os.path.join(hermes_repo_dir, "Dockerfile")
+            if os.path.exists(df_path):
+                with open(df_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+                if "--chmod=a+rX,go-w" in content:
+                    content = content.replace("--chmod=a+rX,go-w", "--chmod=0755")
+                if "local/hermes-agent-isolated:latest" not in content and "FROM python_deps AS runtime" in content:
+                    content = content.replace(
+                        "FROM python_deps AS runtime\n",
+                        "FROM python_deps AS runtime\nENV HERMES_PYTHON=/opt/hermes/.venv/bin/python\nCOPY --from=local/hermes-agent-isolated:latest /usr/local/bin/antigravity /usr/local/bin/antigravity\nRUN chmod 0755 /usr/local/bin/antigravity && ln -sf /usr/local/bin/antigravity /usr/local/bin/agy\n"
+                    )
+                with open(df_path, "w", encoding="utf-8") as f:
+                    f.write(content)
+
+            # 3. Rebuild Docker image
+            with _seed_build_lock:
+                _seed_build_state["message"] = "Me-rebuild Docker image bibit Hermes..."
+            res = docker_ops._run([docker_ops.DOCKER_BIN, "build", "-t", HERMES_IMAGE, hermes_repo_dir], timeout=1200)
             with _seed_build_lock:
                 _seed_build_state["running"] = False
                 _seed_build_state["finished_at"] = now()
@@ -1061,8 +1070,7 @@ def trigger_hermes_seed_rebuild_async() -> dict:
                 _seed_build_state["message"] = f"Error: {e}"
 
     threading.Thread(target=_worker, daemon=True).start()
-    return {"ok": True, "message": "Proses update image bibit Hermes telah dimulai di background."}
-
+    return {"ok": True, "message": "Proses build image bibit Hermes telah dimulai di background."}
 
 
 def rebuild_hermes_seed_image() -> dict:
@@ -1237,28 +1245,6 @@ def instance_detail(inst: dict) -> dict:
         if docker_ops.ps_one(inst["slug"], "hermes") or docker_ops.ps_one(inst["slug"], "9router"):
             instance_action(inst["slug"], "stop")
             
-    stats_h = None
-    stats_r = None
-    try:
-        stats_h = docker_ops.stats_line(docker_ops.container_name(inst["slug"], "hermes"))
-    except Exception:
-        pass
-    try:
-        stats_r = docker_ops.stats_line(docker_ops.container_name(inst["slug"], "9router"))
-    except Exception:
-        pass
-
-    logs_h = ""
-    logs_r = ""
-    try:
-        logs_h = docker_ops.logs(inst["slug"], "hermes", 80)
-    except Exception:
-        pass
-    try:
-        logs_r = docker_ops.logs(inst["slug"], "9router", 80)
-    except Exception:
-        pass
-
     out = {
         "slug": inst["slug"],
         "status": refresh_status(inst["slug"]),
@@ -1266,17 +1252,16 @@ def instance_detail(inst: dict) -> dict:
         "router_up": docker_ops.ps_one(inst["slug"], "9router"),
         "hermes_port": inst["hermes_port"],
         "router_port": inst["router_port"],
-        "logs_hermes": logs_h,
-        "logs_router": logs_r,
-        "stats_hermes": stats_h,
-        "stats_router": stats_r,
+        "logs_hermes": docker_ops.logs(inst["slug"], "hermes", 80),
+        "logs_router": docker_ops.logs(inst["slug"], "9router", 80),
+        "stats_hermes": docker_ops.stats_line(docker_ops.container_name(inst["slug"], "hermes")),
+        "stats_router": docker_ops.stats_line(docker_ops.container_name(inst["slug"], "9router")),
         "disk": docker_ops.disk_usage(instance_dir(inst["slug"])),
         "current_model": get_instance_active_model(inst["slug"]),
         "soul": get_instance_soul(inst["slug"]),
         "expiry": expiry,
     }
     return out
-
 
 
 

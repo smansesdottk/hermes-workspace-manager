@@ -66,3 +66,24 @@ def test_instance_terminal_child_uses_xterm_environment(monkeypatch):
     assert "/bin/bash" in recorded["argv"]
     assert "-w" in recorded["argv"]
     assert "/opt/data" in recorded["argv"]
+    assert "-l" in recorded["argv"]
+    assert any("/opt/hermes/bin" in arg for arg in recorded["argv"])
+    assert any("HERMES_PYTHON=/opt/hermes/.venv/bin/python" in arg for arg in recorded["argv"])
+
+
+def test_ensure_container_terminal_env_invokes_setup_script(monkeypatch):
+    executed = []
+    monkeypatch.setattr(docker_ops, "ps_one", lambda *_: True)
+    monkeypatch.setattr(docker_ops, "_run", lambda cmd, **kw: executed.append(cmd) or {"ok": True})
+
+    docker_ops.ensure_container_terminal_env("demo")
+
+    assert len(executed) == 1
+    cmd = executed[0]
+    assert cmd[0] == docker_ops.DOCKER_BIN
+    assert "exec" in cmd
+    assert "dockerman-demo-hermes" in cmd
+    script = cmd[-1]
+    assert "/etc/profile.d/hermes.sh" in script
+    assert "/usr/local/bin/hermes" in script
+    assert "/usr/local/bin/sudo" in script
