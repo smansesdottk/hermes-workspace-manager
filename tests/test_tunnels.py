@@ -42,3 +42,5 @@ def test_tunnel_url_rejects_non_cloudflare_url(tmp_env):
     with pytest.raises(ValueError):
         manager.validate_tunnel_url("http://127.0.0.1:21000")
     assert manager.validate_tunnel_url("https://valid-name.trycloudflare.com") == "https://valid-name.trycloudflare.com"
+    assert manager.validate_tunnel_url("https://budi.hermesku.my.id") == "https://budi.hermesku.my.id"
+    assert manager.validate_tunnel_url("https://budi-router.hermesku.my.id") == "https://budi-router.hermesku.my.id"

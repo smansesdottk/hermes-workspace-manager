@@ -603,7 +603,7 @@ def next_ports(count: int = 2) -> tuple[int, int]:
     raise RuntimeError("tidak ada pasangan port bebas (rentas 21000 habis)")
 
 
-TUNNEL_RE = re.compile(r"^https://[a-z0-9-]+\.trycloudflare\.com$")
+TUNNEL_RE = re.compile(r"^https://[a-z0-9-.]+(\.trycloudflare\.com|\.hermesku\.my\.id)$")
 
 
 def validate_resource_limits(cpu: str, memory: str, storage: str) -> tuple[str, str, str]:
