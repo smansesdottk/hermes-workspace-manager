@@ -29,11 +29,18 @@
       <span>Containers: <b class="mono">{{ host_health.running_containers }} aktif</b></span>
       {% if host_health.caddy_ok %}<span>Ingress Caddy: <span class="badge b-run" style="font-size:10.5px">online</span></span>{% endif %}
     </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    {% if host_health.dangling_images and host_health.dangling_images > 0 %}
+    <form method="post" action="{{ url_for('admin_prune_images') }}" onsubmit="return confirm('Bersihkan {{ host_health.dangling_images }} image <none> lama yang tidak terpakai?')">
+      <button class="ghost" style="padding:5px 11px;font-size:11.5px;color:var(--warn);border-color:rgba(245,191,88,.35)">🗑️ Bersihkan {{ host_health.dangling_images }} Image &lt;none&gt;</button>
+    </form>
+    {% endif %}
     {% if host_health.orphans %}
     <form method="post" action="{{ url_for('admin_cleanup_orphans') }}" onsubmit="return confirm('Hapus {{ host_health.orphans|length }} container yatim yang tidak terdaftar di DB panel?')">
       <button class="warnb" style="padding:5px 11px;font-size:11.5px">🧹 Bersihkan {{ host_health.orphans|length }} Container Yatim</button>
     </form>
     {% endif %}
+    </div>
   </div>
 </div>
 {% endif %}
@@ -42,9 +49,10 @@
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px">
     <h2 style="margin:0">Instance Aktif &amp; Masa Berlangganan</h2>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <span id="bulk-update-status" class="kv" style="font-size:12px;display:none"></span>
       <!-- Update Semua Instance -->
-      <form method="post" action="{{ url_for('admin_update_all_instances') }}" onsubmit="return confirm('Update seluruh instance aktif ke versi image Hermes & 9Router terbaru?')">
-        <button type="submit" class="ghost" style="font-size:12px;padding:5px 12px;color:var(--acc2);border-color:rgba(130,143,255,.35)">🔄 Update Semua Instance</button>
+      <form method="post" action="{{ url_for('admin_update_all_instances') }}" onsubmit="return confirm('Update instance aktif yang memiliki pembaruan Hermes/9Router secara background?')">
+        <button type="submit" id="btn-update-all-inst" class="ghost" style="font-size:12px;padding:5px 12px;color:var(--acc2);border-color:rgba(130,143,255,.35)">🔄 Update Instance Usang</button>
       </form>
     </div>
   </div>
@@ -378,17 +386,18 @@
     <div style="background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:10px;padding:16px">
       <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:8px">
         <h3 style="font-size:14.5px;margin:0">🌱 Master Bibit 9Router Gateway</h3>
-        <span class="badge b-run" style="font-size:10.5px">official</span>
+        <span id="router-seed-badge" class="badge" style="font-size:10.5px">mengecek…</span>
       </div>
       
       <div style="background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.6">
-        <div><b>Image:</b> <code style="font-size:12px">decolua/9router:latest</code></div>
-        <div><b>Registry:</b> <span>Docker Hub Official Repository</span></div>
+        <div><b>Digest Lokal:</b> <span id="router-seed-local" class="mono" style="color:var(--acc2)">memuat…</span></div>
+        <div><b>Digest Docker Hub:</b> <span id="router-seed-remote" class="mono" style="color:#a7f3d0">memuat…</span></div>
       </div>
 
-      <form method="post" action="{{ url_for('admin_update_router_seed') }}" onsubmit="return confirm('Tarik (docker pull) image resmi terbaru 9Router dari Docker Hub?')">
-        <button type="submit" class="ghost" style="font-size:12px;padding:7px 14px;color:var(--ok);border-color:rgba(16,185,129,.35)">⬇️ Pull Image 9Router Terbaru</button>
+      <form method="post" action="{{ url_for('admin_update_router_seed') }}" onsubmit="return confirm('Tarik (docker pull) image resmi terbaru 9Router dari Docker Hub di background?')">
+        <button type="submit" id="btn-pull-router" class="ghost" style="font-size:12px;padding:7px 14px;color:var(--ok);border-color:rgba(16,185,129,.35)">⬇️ Pull Image 9Router Terbaru</button>
       </form>
+      <div id="router-pull-progress" class="kv" style="font-size:11.5px;margin-top:8px;display:none"></div>
     </div>
   </div>
 </details>
@@ -400,6 +409,13 @@
   const badgeEl = document.getElementById('hermes-seed-badge');
   const progEl = document.getElementById('seed-build-progress');
   const btnEl = document.getElementById('btn-rebuild-hermes');
+  const rLocalEl = document.getElementById('router-seed-local');
+  const rRemoteEl = document.getElementById('router-seed-remote');
+  const rBadgeEl = document.getElementById('router-seed-badge');
+  const rProgEl = document.getElementById('router-pull-progress');
+  const rBtnEl = document.getElementById('btn-pull-router');
+  const bulkEl = document.getElementById('bulk-update-status');
+  const bulkBtn = document.getElementById('btn-update-all-inst');
   if(!localEl) return;
 
   async function checkStatus(){
@@ -409,15 +425,19 @@
       let data = await r.json();
       let git = data.git || {};
       let seed = data.seed_status || {};
+      let rtr = data.router || {};
+      let rStat = data.router_status || {};
+      let bulk = data.bulk_update_status || {};
+      let needPoll = false;
 
       if(localEl) localEl.textContent = git.local_commit || 'unknown';
       if(remoteEl) remoteEl.textContent = git.remote_commit || 'unknown';
 
       if(seed.running){
+        needPoll = true;
         if(badgeEl){ badgeEl.textContent = 'sedang build…'; badgeEl.className = 'badge b-part'; }
         if(progEl){ progEl.style.display = 'block'; progEl.textContent = '⏳ ' + (seed.message || 'Build sedang berjalan di background...'); }
         if(btnEl){ btnEl.disabled = true; }
-        setTimeout(checkStatus, 3000);
       } else {
         if(btnEl){ btnEl.disabled = false; }
         if(seed.last_build && progEl){
@@ -429,7 +449,6 @@
           if(git.local_commit && git.local_commit.startsWith(git.remote_sha)) {
             isUpdated = true;
           } else if(git.local_commit && git.local_commit.includes('Docker Image') && seed.last_build && seed.last_build.ok) {
-            // Pada standalone/Windows image Docker Hub: jika pull image master baru saja sukses
             isUpdated = true;
           }
         }
@@ -445,8 +464,49 @@
             badgeEl.className = 'badge b-run';
           }
         }
-
       }
+
+      if(rLocalEl) rLocalEl.textContent = (rtr.local_digest || 'unknown') + (rtr.local_created && rtr.local_created !== '-' ? ` (${rtr.local_created})` : '');
+      if(rRemoteEl) rRemoteEl.textContent = (rtr.remote_digest || 'tidak terjangkau') + (rtr.remote_updated ? ` (${rtr.remote_updated})` : '');
+
+      if(rStat.running){
+        needPoll = true;
+        if(rBadgeEl){ rBadgeEl.textContent = 'sedang pull…'; rBadgeEl.className = 'badge b-part'; }
+        if(rProgEl){ rProgEl.style.display = 'block'; rProgEl.textContent = '⏳ ' + (rStat.message || 'Pull 9Router berjalan...'); }
+        if(rBtnEl){ rBtnEl.disabled = true; }
+      } else {
+        if(rBtnEl){ rBtnEl.disabled = false; }
+        if(rStat.message && rProgEl){
+          rProgEl.style.display = 'block';
+          rProgEl.textContent = (rStat.ok ? '✓ ' : '⚠️ ') + rStat.message;
+        }
+        if(rBadgeEl){
+          if(rtr.has_update){
+            rBadgeEl.textContent = 'tersedia update';
+            rBadgeEl.className = 'badge b-err';
+          } else if(rtr.up_to_date){
+            rBadgeEl.textContent = 'terbaru (up to date)';
+            rBadgeEl.className = 'badge b-run';
+          } else {
+            rBadgeEl.textContent = 'official';
+            rBadgeEl.className = 'badge b-run';
+          }
+        }
+      }
+
+      if(bulk.running){
+        needPoll = true;
+        if(bulkEl){ bulkEl.style.display = 'inline'; bulkEl.textContent = '⏳ ' + (bulk.message || 'Memperbarui instance...'); }
+        if(bulkBtn){ bulkBtn.disabled = true; }
+      } else {
+        if(bulkBtn){ bulkBtn.disabled = false; }
+        if(bulk.message && bulkEl){
+          bulkEl.style.display = 'inline';
+          bulkEl.textContent = (bulk.ok ? '✓ ' : '⚠️ ') + bulk.message;
+        }
+      }
+
+      if(needPoll) setTimeout(checkStatus, 3000);
     } catch(e){}
   }
   checkStatus();

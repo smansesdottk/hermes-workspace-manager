@@ -880,7 +880,7 @@ def instance_action(slug: str, action: str) -> dict:
 
 
 def update_instance_containers(slug: str) -> dict:
-    """Update/recreate container instance agar menerapkan image Hermes & 9Router terbaru tanpa menghapus data."""
+    """Update/recreate container instance secara selektif (hanya service yang usang) atau penuh tanpa menghapus data."""
     inst = get_instance_by_slug(slug)
     if not inst:
         raise ValueError("instance tidak ditemukan")
@@ -907,39 +907,67 @@ def update_instance_containers(slug: str) -> dict:
     except Exception:
         pass
 
-    # 0. Buat auto-snapshot sebelum recreate container agar aman untuk rollback
-    try:
-        if os.path.isdir(os.path.join(d, "hermes-data")):
-            create_instance_snapshot(slug, reason="pre-update")
-    except Exception:
-        pass
+    ver = get_instance_version_info(slug)
+    h_upd = bool(ver.get("hermes_update"))
+    r_upd = bool(ver.get("router_update"))
 
-    # 1. Hentikan dan recreate container via compose (down lalu up -d)
-    docker_ops.compose(d, "down", timeout=180)
-    r = docker_ops.compose(d, "up", "-d", timeout=300)
-    if r["ok"]:
-        _ensure_all_up(slug)
+    # Buat auto-snapshot jika container Hermes ikut di-recreate
+    if h_upd or not r_upd:
         try:
-            docker_ops.ensure_container_terminal_env(slug)
+            if os.path.isdir(os.path.join(d, "hermes-data")):
+                create_instance_snapshot(slug, reason="pre-update")
         except Exception:
             pass
+
+    updated_services = []
+    if h_upd and not r_upd:
+        r = docker_ops.compose(d, "up", "-d", "--no-deps", "--force-recreate", "hermes", timeout=300)
+        updated_services = ["hermes"]
+    elif r_upd and not h_upd:
+        r = docker_ops.compose(d, "up", "-d", "--no-deps", "--force-recreate", "9router", timeout=300)
+        updated_services = ["9router"]
+    else:
+        docker_ops.compose(d, "down", timeout=180)
+        r = docker_ops.compose(d, "up", "-d", timeout=300)
+        updated_services = ["hermes", "9router"]
+
+    if r["ok"]:
+        _ensure_all_up(slug)
+        if "hermes" in updated_services:
+            try:
+                docker_ops.ensure_container_terminal_env(slug)
+            except Exception:
+                pass
     new_status = _real_status(slug) if r["ok"] else "error"
     with db() as c:
         c.execute("UPDATE instances SET status=? WHERE slug=?", (new_status, slug))
     docker_ops.invalidate_instance_cache(slug)
-    return {"ok": r["ok"], "status": new_status, "slug": slug, "error": r.get("err")}
+    return {
+        "ok": r["ok"],
+        "status": new_status,
+        "slug": slug,
+        "updated_services": updated_services,
+        "error": r.get("err"),
+    }
 
 
-def update_all_instances_containers() -> dict:
+def update_all_instances_containers(only_outdated: bool = False) -> dict:
     """Update seluruh instance yang aktif di server secara otomatis."""
     instances = list_instances()
     success = []
+    skipped = []
     failed = []
     for inst in instances:
         slug = inst["slug"]
-        # Lewati instance yang terkunci expired
         if is_instance_expired(inst.get("expires_at", "lifetime")):
             continue
+        if only_outdated:
+            try:
+                if not get_instance_version_info(slug).get("has_update"):
+                    skipped.append(slug)
+                    continue
+            except Exception:
+                pass
         try:
             res = update_instance_containers(slug)
             if res.get("ok"):
@@ -948,7 +976,61 @@ def update_all_instances_containers() -> dict:
                 failed.append({"slug": slug, "error": res.get("error")})
         except Exception as e:
             failed.append({"slug": slug, "error": str(e)})
-    return {"total": len(instances), "success": success, "failed": failed}
+    return {"total": len(instances), "success": success, "skipped": skipped, "failed": failed}
+
+
+_bulk_update_state: dict = {
+    "running": False,
+    "started_at": None,
+    "finished_at": None,
+    "ok": None,
+    "message": "",
+    "progress": "",
+}
+_bulk_update_lock = threading.Lock()
+
+
+def get_bulk_update_status() -> dict:
+    with _bulk_update_lock:
+        return dict(_bulk_update_state)
+
+
+def trigger_update_all_instances_async(only_outdated: bool = True) -> dict:
+    """Jalankan pembaruan massal seluruh instance yang usang di background thread."""
+    with _bulk_update_lock:
+        if _bulk_update_state["running"]:
+            return {"ok": False, "message": "Proses update massal sedang berjalan di background."}
+        _bulk_update_state["running"] = True
+        _bulk_update_state["started_at"] = now()
+        _bulk_update_state["finished_at"] = None
+        _bulk_update_state["ok"] = None
+        _bulk_update_state["message"] = "Memeriksa pembaruan seluruh instance..."
+        _bulk_update_state["progress"] = ""
+
+    def _worker():
+        try:
+            res = update_all_instances_containers(only_outdated=only_outdated)
+            msg = (
+                f"Selesai: {len(res['success'])} diperbarui"
+                + (f" ({', '.join(res['success'])})" if res["success"] else "")
+                + (f", {len(res['skipped'])} sudah terbaru" if res.get("skipped") else "")
+                + (f", {len(res['failed'])} gagal" if res["failed"] else "")
+                + "."
+            )
+            with _bulk_update_lock:
+                _bulk_update_state["running"] = False
+                _bulk_update_state["finished_at"] = now()
+                _bulk_update_state["ok"] = len(res["failed"]) == 0
+                _bulk_update_state["message"] = msg
+        except Exception as e:
+            with _bulk_update_lock:
+                _bulk_update_state["running"] = False
+                _bulk_update_state["finished_at"] = now()
+                _bulk_update_state["ok"] = False
+                _bulk_update_state["message"] = f"Error update massal: {e}"
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"ok": True, "message": "Update massal instance dimulai di background. Pantau statusnya di panel."}
 
 
 # Status pelacakan build image bibit di background (mencegah HTTP 524 Timeout)
@@ -1021,6 +1103,78 @@ def get_git_upstream_version() -> dict:
         "remote_commit": remote_commit,
         "remote_sha": remote_sha
     }
+
+
+_ROUTER_UPSTREAM_CACHE: tuple[float, dict] | None = None
+_ROUTER_UPSTREAM_LOCK = threading.Lock()
+
+
+def get_router_upstream_version(force_refresh: bool = False) -> dict:
+    """Bandingkan digest image 9Router lokal vs Docker Hub tag manifest."""
+    global _ROUTER_UPSTREAM_CACHE
+    now_ts = time.monotonic()
+    if not force_refresh:
+        with _ROUTER_UPSTREAM_LOCK:
+            if _ROUTER_UPSTREAM_CACHE and (now_ts - _ROUTER_UPSTREAM_CACHE[0]) < 30.0:
+                return _ROUTER_UPSTREAM_CACHE[1]
+
+    local_digest = ""
+    local_created = "-"
+    local_id = "unknown"
+    r = docker_ops._run(
+        [docker_ops.DOCKER_BIN, "inspect", "--format", "{{json .RepoDigests}}|{{.Created}}|{{.Id}}", ROUTER_IMAGE],
+        timeout=15,
+    )
+    if r["ok"] and r["out"].strip():
+        parts = r["out"].strip().split("|")
+        try:
+            digests = json.loads(parts[0]) if parts[0] else []
+            for d in digests:
+                if "@" in d:
+                    local_digest = d.split("@", 1)[1].strip()
+                    break
+        except Exception:
+            pass
+        if len(parts) > 1 and parts[1]:
+            local_created = parts[1][:16].replace("T", " ")
+        if len(parts) > 2 and parts[2]:
+            local_id = parts[2][:19]
+
+    repo_tag = ROUTER_IMAGE
+    if ":" in repo_tag:
+        repo, tag = repo_tag.rsplit(":", 1)
+    else:
+        repo, tag = repo_tag, "latest"
+    if "/" not in repo:
+        repo = f"library/{repo}"
+
+    remote_digest = ""
+    remote_updated = ""
+    try:
+        req = requests.get(f"https://hub.docker.com/v2/repositories/{repo}/tags/{tag}", timeout=4.0)
+        if req.status_code == 200:
+            j = req.json()
+            remote_digest = str(j.get("digest") or "").strip()
+            raw_dt = str(j.get("tag_last_pushed") or j.get("last_updated") or "")
+            if raw_dt:
+                remote_updated = raw_dt[:16].replace("T", " ") + " UTC"
+    except Exception:
+        pass
+
+    has_update = bool(remote_digest and local_digest and remote_digest != local_digest)
+    info = {
+        "image": ROUTER_IMAGE,
+        "local_id": local_id,
+        "local_digest": local_digest[:19] if local_digest else local_id,
+        "local_created": local_created,
+        "remote_digest": remote_digest[:19] if remote_digest else "tidak terjangkau",
+        "remote_updated": remote_updated,
+        "has_update": has_update,
+        "up_to_date": bool(remote_digest and local_digest and remote_digest == local_digest),
+    }
+    with _ROUTER_UPSTREAM_LOCK:
+        _ROUTER_UPSTREAM_CACHE = (now_ts, info)
+    return info
 
 
 def get_instance_version_info(slug: str) -> dict:
@@ -1111,11 +1265,20 @@ def trigger_hermes_seed_rebuild_async() -> dict:
                     _seed_build_state["message"] = f"Menarik image resmi {HERMES_IMAGE} dari Docker Hub..."
                 res = docker_ops._run([docker_ops.DOCKER_BIN, "pull", HERMES_IMAGE], timeout=900)
 
+            prune_msg = ""
+            if res["ok"]:
+                try:
+                    pr = docker_ops.prune_dangling_images()
+                    if pr.get("removed_count", 0) > 0:
+                        prune_msg = f" (+ {pr['removed_count']} image lama dibersihkan)"
+                except Exception:
+                    pass
+
             with _seed_build_lock:
                 _seed_build_state["running"] = False
                 _seed_build_state["finished_at"] = now()
                 _seed_build_state["ok"] = res["ok"]
-                _seed_build_state["message"] = "Berhasil memperbarui image bibit Hermes!" if res["ok"] else "Gagal memperbarui image bibit Hermes."
+                _seed_build_state["message"] = ("Berhasil memperbarui image bibit Hermes!" + prune_msg) if res["ok"] else "Gagal memperbarui image bibit Hermes."
                 _seed_build_state["details"] = res.get("out", "")[-2000:] if res["ok"] else res.get("err", "")[-2000:]
         except Exception as e:
             with _seed_build_lock:
@@ -1132,10 +1295,76 @@ def rebuild_hermes_seed_image() -> dict:
     return trigger_hermes_seed_rebuild_async()
 
 
+_router_seed_state: dict = {
+    "running": False,
+    "started_at": None,
+    "finished_at": None,
+    "ok": None,
+    "message": "",
+}
+_router_seed_lock = threading.Lock()
+
+
+def get_router_seed_status() -> dict:
+    with _router_seed_lock:
+        return dict(_router_seed_state)
+
+
+def trigger_router_seed_pull_async() -> dict:
+    """Tarik image 9Router terbaru di background agar tidak memblokir panel."""
+    with _router_seed_lock:
+        if _router_seed_state["running"]:
+            return {"ok": False, "message": "Proses pull image 9Router sedang berjalan di background."}
+        _router_seed_state["running"] = True
+        _router_seed_state["started_at"] = now()
+        _router_seed_state["finished_at"] = None
+        _router_seed_state["ok"] = None
+        _router_seed_state["message"] = f"Menarik {ROUTER_IMAGE} dari Docker Hub..."
+
+    def _worker():
+        global _ROUTER_UPSTREAM_CACHE
+        try:
+            pull_res = docker_ops._run([docker_ops.DOCKER_BIN, "pull", ROUTER_IMAGE], timeout=300)
+            prune_msg = ""
+            if pull_res["ok"]:
+                with _ROUTER_UPSTREAM_LOCK:
+                    _ROUTER_UPSTREAM_CACHE = None
+                try:
+                    pr = docker_ops.prune_dangling_images()
+                    if pr.get("removed_count", 0) > 0:
+                        prune_msg = f" (+ {pr['removed_count']} image lama dibersihkan)"
+                except Exception:
+                    pass
+            with _router_seed_lock:
+                _router_seed_state["running"] = False
+                _router_seed_state["finished_at"] = now()
+                _router_seed_state["ok"] = pull_res["ok"]
+                _router_seed_state["message"] = (
+                    f"Image 9Router berhasil diperbarui{prune_msg}!" if pull_res["ok"]
+                    else f"Gagal pull 9Router: {(pull_res.get('err') or '')[:200]}"
+                )
+        except Exception as e:
+            with _router_seed_lock:
+                _router_seed_state["running"] = False
+                _router_seed_state["finished_at"] = now()
+                _router_seed_state["ok"] = False
+                _router_seed_state["message"] = f"Error pull 9Router: {e}"
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"ok": True, "message": "Proses pull image 9Router terbaru dimulai di background."}
+
 
 def pull_router_seed_image() -> dict:
-    """Admin tool: Tarik versi terbaru image 9Router resmi dari Docker Hub."""
+    """Admin tool: Tarik versi terbaru image 9Router resmi dari Docker Hub secara sinkron."""
+    global _ROUTER_UPSTREAM_CACHE
     pull_res = docker_ops._run([docker_ops.DOCKER_BIN, "pull", ROUTER_IMAGE], timeout=300)
+    if pull_res["ok"]:
+        with _ROUTER_UPSTREAM_LOCK:
+            _ROUTER_UPSTREAM_CACHE = None
+        try:
+            docker_ops.prune_dangling_images()
+        except Exception:
+            pass
     return {
         "ok": pull_res["ok"],
         "output": pull_res.get("out", "")[-1000:],
@@ -2161,6 +2390,11 @@ def get_host_health() -> dict:
         health["orphans"] = list_orphan_containers()
     except Exception:
         health["orphans"] = []
+
+    try:
+        health["dangling_images"] = docker_ops.count_dangling_images()
+    except Exception:
+        health["dangling_images"] = 0
 
     return health
 

@@ -305,6 +305,28 @@ def cleanup_orphan_containers(active_slugs: set[str]) -> dict:
     return {"removed": removed, "failed": failed, "removed_networks": removed_nets}
 
 
+def count_dangling_images() -> int:
+    """Hitung jumlah Docker image menggantung (<none>) yang bisa dibersihkan."""
+    r = _run([DOCKER_BIN, "images", "-f", "dangling=true", "-q"], timeout=15)
+    if not r["ok"]:
+        return 0
+    return len([ln for ln in r["out"].splitlines() if ln.strip()])
+
+
+def prune_dangling_images() -> dict:
+    """Bersihkan Docker image menggantung (<none>) untuk menghemat ruang disk."""
+    before = count_dangling_images()
+    r = _run([DOCKER_BIN, "image", "prune", "-f"], timeout=120)
+    after = count_dangling_images()
+    return {
+        "ok": r["ok"],
+        "removed_count": max(0, before - after),
+        "remaining": after,
+        "output": r.get("out", ""),
+        "error": r.get("err", ""),
+    }
+
+
 # Terminal PTY session management
 _setup_runs: dict[str, dict] = {}
 _setup_lock = threading.Lock()

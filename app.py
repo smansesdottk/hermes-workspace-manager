@@ -314,6 +314,18 @@ def admin_cleanup_orphans():
     return redirect(url_for("dashboard"))
 
 
+@app.route("/admin/system/prune-images", methods=["POST"])
+def admin_prune_images():
+    admin = require_admin()
+    res = manager.docker_ops.prune_dangling_images()
+    manager.audit(admin["username"], "prune_images", f"removed={res.get('removed_count', 0)}")
+    if res.get("ok"):
+        flash(f"Pembersihan selesai: {res.get('removed_count', 0)} image <none> lama telah dihapus dari disk.")
+    else:
+        flash(f"Gagal membersihkan image lama: {res.get('error')}")
+    return redirect(url_for("dashboard"))
+
+
 @app.route("/admin/requests/<int:req_id>/approve", methods=["POST"])
 def admin_approve_request(req_id: int):
     admin = require_admin()
@@ -528,9 +540,9 @@ def admin_update_instance_containers(slug: str):
 def admin_update_all_instances():
     admin = require_admin()
     try:
-        res = manager.update_all_instances_containers()
-        manager.audit(admin["username"], "admin_update_all_instances", f"success={len(res['success'])},failed={len(res['failed'])}")
-        flash(f"Update Massal Selesai: {len(res['success'])} instance berhasil di-update ({', '.join(res['success']) or 'tidak ada'}).")
+        res = manager.trigger_update_all_instances_async(only_outdated=True)
+        manager.audit(admin["username"], "admin_update_all_instances", res["message"])
+        flash(res["message"])
     except Exception as e:
         flash(f"Error update massal: {e}")
     return redirect(url_for("dashboard"))
@@ -554,9 +566,13 @@ def admin_seeds_status():
 @app.route("/admin/seeds/versions")
 def admin_seeds_versions():
     require_admin()
+    force = request.args.get("refresh") == "1"
     return {
         "git": manager.get_git_upstream_version(),
-        "seed_status": manager.get_seed_build_status()
+        "seed_status": manager.get_seed_build_status(),
+        "router": manager.get_router_upstream_version(force_refresh=force),
+        "router_status": manager.get_router_seed_status(),
+        "bulk_update_status": manager.get_bulk_update_status(),
     }
 
 
@@ -571,12 +587,9 @@ def instance_version_check(slug: str):
 def admin_update_router_seed():
     admin = require_admin()
     try:
-        res = manager.pull_router_seed_image()
-        manager.audit(admin["username"], "admin_pull_router_seed", f"ok={res['ok']}")
-        if res.get("ok"):
-            flash("Image bibit 9Router resmi berhasil ditarik (docker pull) versi terbarunya!")
-        else:
-            flash(f"Gagal menarik image 9Router: {res.get('error')}")
+        res = manager.trigger_router_seed_pull_async()
+        manager.audit(admin["username"], "admin_pull_router_seed", res["message"])
+        flash(res["message"])
     except Exception as e:
         flash(f"Error pull bibit 9Router: {e}")
     return redirect(url_for("dashboard"))

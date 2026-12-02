@@ -611,51 +611,67 @@ if(serviceCreds){
   }
 }
 
-// Version check handler untuk user dashboard
+// Version check handler untuk user dashboard (otomatis cek ringan saat load)
 const checkVerBtn = document.getElementById('btn-check-version');
 const updateForm = document.getElementById('form-user-update');
 const verResult = document.getElementById('version-check-result');
 
-if(checkVerBtn){
-  checkVerBtn.onclick = async () => {
+async function runVersionCheck(silent=false){
+  if(checkVerBtn && !silent){
     checkVerBtn.disabled = true;
     checkVerBtn.textContent = 'Mengecek…';
-    if(verResult) { verResult.hidden = false; verResult.textContent = 'Memeriksa image instance vs master image terbaru…'; }
-    try {
-      let r = await fetch(`/i/${slug}/version-check`);
-      if(!r.ok) throw new Error('Gagal membaca info versi');
-      let data = await r.json();
-      if(data.has_update){
-        let details = [];
-        if(data.hermes_update){
-          details.push(`<div>• <b>Hermes:</b> Versi terpasang <code style="font-size:11.5px">${data.hermes_instance_image}</code> ➔ Master baru <code style="font-size:11.5px;color:#a7f3d0">${data.hermes_seed_image}</code></div>`);
-        }
-        if(data.router_update){
-          details.push(`<div>• <b>9Router:</b> Versi terpasang <code style="font-size:11.5px">${data.router_instance_image}</code> ➔ Master baru <code style="font-size:11.5px;color:#a7f3d0">${data.router_seed_image}</code></div>`);
-        }
-        if(verResult){
-          verResult.innerHTML = `
-            <div style="color:var(--warn);font-weight:600;margin-bottom:4px">⚠️ Tersedia Versi Baru!</div>
-            ${details.join('')}
-          `;
-        }
-        if(updateForm) updateForm.hidden = false;
-      } else {
-        if(verResult){
-          verResult.innerHTML = `
-            <div style="color:var(--ok);font-weight:600;margin-bottom:2px">✓ Instance Up to Date</div>
-            <div>Hermes (<code style="font-size:11.5px">${data.hermes_instance_image}</code>) &amp; 9Router (<code style="font-size:11.5px">${data.router_instance_image}</code>) sudah versi terbaru.</div>
-          `;
-        }
-        if(updateForm) updateForm.hidden = true;
+  }
+  if(verResult && !silent){ verResult.hidden = false; verResult.textContent = 'Memeriksa image instance vs master image terbaru…'; }
+  try {
+    let r = await fetch(`/i/${slug}/version-check`);
+    if(!r.ok) throw new Error('Gagal membaca info versi');
+    let data = await r.json();
+    if(data.has_update){
+      let details = [];
+      let parts = [];
+      if(data.hermes_update){
+        parts.push('Hermes');
+        details.push(`<div>• <b>Hermes:</b> Versi terpasang <code style="font-size:11.5px">${data.hermes_instance_image}</code> ➔ Master baru <code style="font-size:11.5px;color:#a7f3d0">${data.hermes_seed_image}</code></div>`);
       }
-    } catch(err){
-      if(verResult) verResult.textContent = 'Error: ' + err.message;
-    } finally {
+      if(data.router_update){
+        parts.push('9Router');
+        details.push(`<div>• <b>9Router:</b> Versi terpasang <code style="font-size:11.5px">${data.router_instance_image}</code> ➔ Master baru <code style="font-size:11.5px;color:#a7f3d0">${data.router_seed_image}</code></div>`);
+      }
+      if(verResult){
+        verResult.hidden = false;
+        verResult.innerHTML = `
+          <div style="color:var(--warn);font-weight:600;margin-bottom:4px">⚠️ Tersedia Pembaruan (${parts.join(' &amp; ')})!</div>
+          ${details.join('')}
+        `;
+      }
+      if(updateForm){
+        updateForm.hidden = false;
+        let btn = updateForm.querySelector('button');
+        if(btn) btn.textContent = `✨ Update ${parts.join(' & ')} ke Versi Terbaru`;
+      }
+    } else {
+      if(verResult && !silent){
+        verResult.hidden = false;
+        verResult.innerHTML = `
+          <div style="color:var(--ok);font-weight:600;margin-bottom:2px">✓ Instance Up to Date</div>
+          <div>Hermes (<code style="font-size:11.5px">${data.hermes_instance_image}</code>) &amp; 9Router (<code style="font-size:11.5px">${data.router_instance_image}</code>) sudah versi terbaru.</div>
+        `;
+      }
+      if(updateForm) updateForm.hidden = true;
+    }
+  } catch(err){
+    if(verResult && !silent){ verResult.hidden = false; verResult.textContent = 'Error: ' + err.message; }
+  } finally {
+    if(checkVerBtn && !silent){
       checkVerBtn.disabled = false;
       checkVerBtn.textContent = '🔍 Cek Versi Terbaru';
     }
-  };
+  }
+}
+
+if(checkVerBtn){
+  checkVerBtn.onclick = () => runVersionCheck(false);
+  runVersionCheck(true);
 }
 const chatBox=document.getElementById('chat-box'),chatForm=document.getElementById('chat-form'),chatInput=document.getElementById('chat-input'),chatBtn=document.getElementById('chat-send-btn');
 const clearChatBtn=document.getElementById('clear-chat-btn');
