@@ -1,6 +1,20 @@
 {% extends "base.html" %}
 {% block body %}
-<div class="hero"><div><h1>{{ inst.slug }}</h1><p class="sub">Kelola tugas otonom terjadwal (Cron Jobs) yang berjalan otomatis di background.</p></div><span id="inst-status-badge" class="badge b-{{'run' if inst.status=='running' else 'stop'}}">{{ inst.status }}</span></div>
+<div class="breadcrumb">
+  <a href="{{ url_for('dashboard') }}">← Semua Workspace</a>
+  <span class="sep">/</span>
+  <a href="{{ url_for('instance_page', slug=inst.slug) }}">{{ inst.slug }}</a>
+  <span class="sep">/</span>
+  <span style="color:var(--tx);font-weight:600">Tugas Terjadwal (Cron)</span>
+</div>
+
+<div class="hero">
+  <div>
+    <h1>{{ inst.slug }}</h1>
+    <p class="sub">Kelola tugas otonom terjadwal (Cron Jobs) yang berjalan otomatis di background.</p>
+  </div>
+  <span id="inst-status-badge" class="badge b-{{'run' if inst.status=='running' else 'stop'}}">{{ inst.status }}</span>
+</div>
 
 <!-- Submenu Tab Navigasi -->
 <div class="nav-tabs-bar">
@@ -12,9 +26,9 @@
 
 <!-- Daftar Tugas Terjadwal Aktif -->
 <section class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px">
+  <div class="card-head">
     <div>
-      <h2 style="margin:0 0 4px">⏰ Daftar Tugas Terjadwal (Cron Jobs)</h2>
+      <h2 style="margin:0 0 3px">⏰ Daftar Tugas Terjadwal (Cron Jobs)</h2>
       <p class="kv" style="margin:0;font-size:12.5px">Tugas otonom yang dijalankan secara otomatis oleh Hermes Agent sesuai jadwal.</p>
     </div>
     <span class="badge" style="font-size:11.5px">{{ cron_jobs|length }} Tugas Terdaftar</span>
@@ -38,7 +52,7 @@
           <tr>
             <td>
               <b style="font-size:13.5px;color:#fff">{{ j.name or j.id }}</b>
-              <div class="kv" style="font-size:12px;margin-top:3px;max-width:320px;line-height:1.4">
+              <div class="kv" style="font-size:12px;margin-top:3px;max-width:340px;line-height:1.4">
                 {{ j.prompt }}
               </div>
             </td>
@@ -71,7 +85,6 @@
               {% endif %}
             </td>
             <td class="cell-actions">
-              <!-- Toggle Pause / Resume -->
               <form method="post" action="{{ url_for('instance_cron_toggle', slug=inst.slug, job_id=j.id) }}" style="display:inline">
                 {% if j.enabled %}
                   <input type="hidden" name="enable" value="0">
@@ -82,7 +95,6 @@
                 {% endif %}
               </form>
 
-              <!-- Hapus Job -->
               <form method="post" action="{{ url_for('instance_cron_delete', slug=inst.slug, job_id=j.id) }}" style="display:inline" onsubmit="return confirm('Hapus tugas terjadwal ini?')">
                 <button type="submit" class="danger" style="padding:4px 8px;font-size:11.5px">Hapus</button>
               </form>
@@ -105,7 +117,7 @@
 <!-- Form Buat Tugas Baru -->
 <section class="card" style="margin-top:18px">
   <h2>➕ Buat Tugas Terjadwal Baru</h2>
-  <p class="kv">Tambahkan jadwal otomatis untuk Hermes Agent tanpa perlu mengetik sintaks CLI rumit.</p>
+  <p class="kv" style="font-size:13px">Tambahkan jadwal otomatis untuk Hermes Agent tanpa perlu mengetik sintaks CLI rumit.</p>
 
   <form method="post" action="{{ url_for('instance_cron_create', slug=inst.slug) }}" style="display:flex;flex-direction:column;gap:12px;margin-top:14px">
     <div class="grid2">
@@ -115,8 +127,13 @@
       </div>
       <div>
         <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">Jadwal (Cron / Interval):</label>
-        <input name="schedule" placeholder="Contoh: 0 8 * * * (Tiap jam 8 pagi) atau 30m / every 2h" required style="width:100%">
-        <div class="kv" style="font-size:11px;margin-top:3px">Format: <code>0 8 * * *</code> (harian), <code>every 2h</code> (tiap 2 jam), <code>30m</code> (tiap 30 menit).</div>
+        <input id="cron-schedule-input" name="schedule" placeholder="Contoh: 0 8 * * * atau every 2h" required style="width:100%">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">
+          <button type="button" class="ghost" onclick="setCronPreset('0 8 * * *')" style="padding:3px 8px;font-size:11px">Tiap pagi 08:00</button>
+          <button type="button" class="ghost" onclick="setCronPreset('0 16 * * 1-5')" style="padding:3px 8px;font-size:11px">Sen–Jum 16:00</button>
+          <button type="button" class="ghost" onclick="setCronPreset('every 2h')" style="padding:3px 8px;font-size:11px">Tiap 2 jam</button>
+          <button type="button" class="ghost" onclick="setCronPreset('30m')" style="padding:3px 8px;font-size:11px">Tiap 30 menit</button>
+        </div>
       </div>
     </div>
 
@@ -128,7 +145,7 @@
     <div class="grid2">
       <div>
         <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">Kirimkan Hasil Ke (Delivery):</label>
-        <select name="deliver" style="width:100%;background-color:#12151a;color:#f7f8f8">
+        <select name="deliver" style="width:100%">
           <option value="origin">Chat Asal (WhatsApp / Telegram)</option>
           <option value="local">Hanya Simpan Lokal (Tanpa Notifikasi Chat)</option>
           <option value="all">Kirim ke Seluruh Channel yang Terhubung</option>
@@ -140,4 +157,10 @@
     </div>
   </form>
 </section>
+<script>
+function setCronPreset(val){
+  const el = document.getElementById('cron-schedule-input');
+  if(el){ el.value = val; el.focus(); }
+}
+</script>
 {% endblock %}

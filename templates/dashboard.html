@@ -1,408 +1,603 @@
-{% extends "base.html" %}{% block body %}
-<div class="hero"><div><h1>Workspace</h1><p class="sub">Instance pribadi, terisolasi, dan siap dipakai.</p></div>{% if me.role=='admin' %}<span class="badge b-run">Admin control</span>{% endif %}</div>
-
-<!-- Notifikasi Peringatan Masa Berlangganan (Khusus Tampil untuk Pengguna Biasa / Pemilik Instance) -->
-{% if me.role != 'admin' %}
-  {% for i in instances %}
-    {% if i.expiry and i.expiry.warning and not i.expiry.is_expired %}
-    <div class="flash" style="background:rgba(245,191,88,.12);border-color:rgba(245,191,88,.35);color:#ffd98a;margin-bottom:14px">
-      ⚠️ <b>Pemberitahuan Masa Aktif:</b> Instance <b>{{ i.slug }}</b> akan berakhir dalam <b>{{ i.expiry.label }}</b>. Harap hubungi administrator untuk memperpanjang masa aktif agar layanan tidak terputus.
-    </div>
-    {% elif i.expiry and i.expiry.is_expired %}
-    <div class="flash" style="background:rgba(250,119,119,.12);border-color:rgba(250,119,119,.35);color:#ffb3b3;margin-bottom:14px">
-      ⛔ <b>Langganan Berakhir:</b> Masa aktif instance <b>{{ i.slug }}</b> telah kedaluwarsa. Kontainer otomatis dinonaktifkan dan akses workspace terkunci. Silakan hubungi administrator untuk mengaktifkan kembali.
-    </div>
-    {% endif %}
-  {% endfor %}
-{% endif %}
-
+{% extends "base.html" %}
+{% block body %}
 {% if me.role == 'admin' %}
-{% if host_health %}
-<div class="card" style="padding:14px 18px;margin-bottom:16px">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
-    <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:12.5px">
-      <span>🖥️ <b>Server Host:</b></span>
-      <span>Load 1m: <b class="mono" style="color:var(--acc2)">{{ host_health.load_1m }}</b></span>
-      <span>RAM: <b class="mono" style="color:{{ 'var(--err)' if host_health.ram_pct >= 88 else ('var(--warn)' if host_health.ram_pct >= 75 else 'var(--ok)') }}">{{ host_health.ram_used_gb }} / {{ host_health.ram_total_gb }} GB ({{ host_health.ram_pct }}%)</b></span>
-      {% if host_health.swap_total_gb > 0 %}<span>Swap: <b class="mono">{{ host_health.swap_used_gb }} / {{ host_health.swap_total_gb }} GB</b></span>{% endif %}
-      <span>Disk: <b class="mono">{{ host_health.disk_used_gb }} / {{ host_health.disk_total_gb }} GB ({{ host_health.disk_pct }}%)</b></span>
-      <span>Containers: <b class="mono">{{ host_health.running_containers }} aktif</b></span>
-      {% if host_health.caddy_ok %}<span>Ingress Caddy: <span class="badge b-run" style="font-size:10.5px">online</span></span>{% endif %}
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-    {% if host_health.dangling_images and host_health.dangling_images > 0 %}
-    <form method="post" action="{{ url_for('admin_prune_images') }}" onsubmit="return confirm('Bersihkan {{ host_health.dangling_images }} image <none> lama yang tidak terpakai?')">
-      <button class="ghost" style="padding:5px 11px;font-size:11.5px;color:var(--warn);border-color:rgba(245,191,88,.35)">🗑️ Bersihkan {{ host_health.dangling_images }} Image &lt;none&gt;</button>
-    </form>
-    {% endif %}
-    {% if host_health.orphans %}
-    <form method="post" action="{{ url_for('admin_cleanup_orphans') }}" onsubmit="return confirm('Hapus {{ host_health.orphans|length }} container yatim yang tidak terdaftar di DB panel?')">
-      <button class="warnb" style="padding:5px 11px;font-size:11.5px">🧹 Bersihkan {{ host_health.orphans|length }} Container Yatim</button>
-    </form>
-    {% endif %}
-    </div>
-  </div>
-</div>
-{% endif %}
+  {% set total_inst = instances|length %}
+  {% set running_inst = instances|selectattr('status','equalto','running')|list|length %}
+  {% set expired_inst = instances|selectattr('expiry.is_expired')|list|length %}
+  {% set stopped_inst = instances|selectattr('status','equalto','stopped')|rejectattr('expiry.is_expired')|list|length %}
+  {% set pending_reqs = (requests_queue|selectattr('status','equalto','pending')|list|length) if requests_queue else 0 %}
 
-<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px">
-    <h2 style="margin:0">Instance Aktif &amp; Masa Berlangganan</h2>
+  <div class="hero">
+    <div>
+      <h1>Pusat Kendali Workspace</h1>
+      <p class="sub">Kelola seluruh instance pengguna, antrean akses, master bibit, dan kesehatan host dalam satu tempat.</p>
+    </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <span id="bulk-update-status" class="kv" style="font-size:12px;display:none"></span>
-      <!-- Update Semua Instance -->
-      <form method="post" action="{{ url_for('admin_update_all_instances') }}" onsubmit="return confirm('Update instance aktif yang memiliki pembaruan Hermes/9Router secara background?')">
-        <button type="submit" id="btn-update-all-inst" class="ghost" style="font-size:12px;padding:5px 12px;color:var(--acc2);border-color:rgba(130,143,255,.35)">🔄 Update Instance Usang</button>
-      </form>
+      <button type="button" class="ghost" onclick="switchAdminTab('tab-users');document.querySelector('#create-inst-slug')?.focus()" style="font-size:13px;padding:8px 13px">➕ Buat Instance</button>
+      <span class="badge b-run">Admin Control</span>
     </div>
   </div>
-  <div class="tablewrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Instance</th>
-          <th>Pemilik</th>
-          <th>Status</th>
-          <th>Masa Berlangganan (Plan)</th>
-          <th>Penggunaan</th>
-          <th>Limit Resource</th>
-          <th style="text-align:right">Aksi</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for i in instances %}
-        <tr>
-          <td>
-            <a class="slug" href="{{url_for('instance_page',slug=i.slug)}}"><b>{{i.slug}}</b></a>
-            <div class="mono" style="font-size:11px;color:var(--dim)">:{{i.hermes_port}} / :{{i.router_port}}</div>
-            {% if i.hermes_url %}
-            <div style="font-size:11px;margin-top:2px"><a href="{{ i.hermes_url }}" target="_blank" rel="noopener" style="color:var(--acc2)">{{ i.hermes_url|replace('https://','') }} ↗</a></div>
-            {% endif %}
-          </td>
-          <td><b>{{i.username}}</b></td>
-          <td>
-            {% if i.expiry.is_expired %}
-              <span class="badge b-err" title="Masa aktif habis">expired</span>
-            {% else %}
-              <span class="badge b-{{'run' if i.status=='running' else ('stop' if i.status=='stopped' else ('err' if i.status=='error' else 'part'))}}">{{i.status}}</span>
-            {% endif %}
-          </td>
-          <td>
-            <!-- Form Edit Masa Berlangganan -->
-            <form method="post" action="{{url_for('admin_update_plan',slug=i.slug)}}" style="display:flex;flex-direction:column;gap:4px">
-              <div style="font-size:12px;font-weight:600;color:{{ 'var(--err)' if i.expiry.is_expired else ('var(--warn)' if i.expiry.warning else 'var(--acc2)') }}">
-                {{ '🔒 ' if i.expiry.is_expired else '' }}{{ i.expiry.label }}
-              </div>
-              <div style="display:inline-flex;gap:4px;align-items:center">
-                <select name="plan" style="padding:3px 6px;font-size:11.5px;background-color:#12151a;color:#f7f8f8">
-                  <option value="lifetime" {{ 'selected' if i.expires_at=='lifetime' else '' }} style="background:#12151a;color:#f7f8f8">Lifetime (Selamanya)</option>
-                  <option value="1d" style="background:#12151a;color:#f7f8f8">1 Hari (Ujicoba)</option>
-                  <option value="2d" style="background:#12151a;color:#f7f8f8">2 Hari (Ujicoba)</option>
-                  <option value="3d" style="background:#12151a;color:#f7f8f8">3 Hari (Ujicoba)</option>
-                  <option value="7d" style="background:#12151a;color:#f7f8f8">7 Hari (Trial)</option>
-                  <option value="1m" style="background:#12151a;color:#f7f8f8">1 Bulan</option>
-                  <option value="3m" style="background:#12151a;color:#f7f8f8">3 Bulan</option>
-                  <option value="6m" style="background:#12151a;color:#f7f8f8">6 Bulan</option>
-                  <option value="1y" style="background:#12151a;color:#f7f8f8">1 Tahun</option>
-                  <option value="expired" {{ 'selected' if i.expiry.is_expired else '' }} style="background:#12151a;color:#fa7777">⛔ Kunci / Langganan Habis</option>
-                </select>
-                <button class="ghost" style="padding:3px 6px;font-size:11px">Set</button>
-              </div>
-            </form>
-          </td>
-          <td class="mono" style="font-size:12px">{{(i.disk/1048576)|round(0)|int}} MB</td>
-          <td>
-            <form class="limit-form" method="post" action="{{url_for('admin_update_limits',slug=i.slug)}}" style="display:inline-flex;align-items:center;gap:3px">
-              <input name="cpu" value="{{i.cpu_limit}}" title="CPU Limit" style="width:44px;padding:3px 5px;font-size:11.5px;text-align:center">
-              <input name="memory" value="{{i.memory_limit}}" title="RAM Limit" style="width:52px;padding:3px 5px;font-size:11.5px;text-align:center">
-              <input name="storage" value="{{i.storage_limit}}" title="Storage Quota" style="width:40px;padding:3px 5px;font-size:11.5px;text-align:center">
-              <button class="ghost" style="padding:3px 6px;font-size:11px">Simpan</button>
-            </form>
-          </td>
-          <td style="text-align:right;white-space:nowrap">
-            <!-- Update 1 Instance -->
-            <form method="post" action="{{url_for('admin_update_instance_containers',slug=i.slug)}}" onsubmit="return confirm('Update instance {{i.slug}} ke versi image terbaru? (Data percakapan & database tetap aman)')" style="display:inline">
-              <button type="submit" class="ghost" style="padding:4px 9px;font-size:11.5px;color:var(--acc2);border-color:rgba(130,143,255,.3)" title="Update container ke image master terbaru">🔄 Update</button>
-            </form>
-            <form method="post" action="{{url_for('admin_destroy',slug=i.slug)}}" onsubmit="return confirm('Hapus instance {{i.slug}}? PERHATIAN: Tindakan ini permanen.')" style="display:inline-flex;align-items:center;gap:5px;margin-left:4px">
-              <label class="wipe-label" title="Centang jika ingin menghapus seluruh file & folder data di disk"><input type="checkbox" name="wipe" value="1"> <span style="font-size:11.5px;color:var(--dim)">+data</span></label>
-              <button class="danger" style="padding:4px 9px;font-size:11.5px">Hapus</button>
-            </form>
-          </td>
-        </tr>
-        {% endfor %}
-        {% if not instances %}<tr><td colspan="7" class="empty">Belum ada instance yang aktif.</td></tr>{% endif %}
-      </tbody>
-    </table>
-  </div>
-  <p class="kv foot-note">💡 Instance yang kedaluwarsa otomatis dimatikan (stop) dan akses workspace terkunci hingga masa aktif diperpanjang.</p>
-</div>
 
-<div class="grid2">
-  <!-- Form Buat Instance Bersih & Pilihan Paket -->
-  <div class="card">
-    <h2>Buat Instance Bersih</h2>
-    <form method="post" action="{{url_for('admin_create_instance')}}">
-      <p><input name="slug" placeholder="Nama instance (misal: budi-ai)" required pattern="[a-z][a-z0-9-]{1,30}" style="width:100%"></p>
-      <p><input name="owner" placeholder="Username pemilik instance" required style="width:100%"></p>
-      <p><input name="dash_password" placeholder="Password admin Hermes (opsional / acak)" style="width:100%"></p>
-      
-      <p>
-        <label class="kv" style="font-size:12.5px;display:block;margin-bottom:4px">Paket Masa Berlangganan:</label>
-        <select name="plan" id="create-plan-select" style="width:100%;background-color:#12151a;color:#f7f8f8;border:1px solid var(--line)" onchange="document.getElementById('custom-months-box').hidden = this.value !== 'custom_m'">
-          <option value="lifetime" style="background:#12151a;color:#f7f8f8">Lifetime (Selamanya)</option>
-          <option value="1d" style="background:#12151a;color:#f7f8f8">Ujicoba — 1 Hari</option>
-          <option value="2d" style="background:#12151a;color:#f7f8f8">Ujicoba — 2 Hari</option>
-          <option value="3d" style="background:#12151a;color:#f7f8f8">Ujicoba — 3 Hari</option>
-          <option value="7d" style="background:#12151a;color:#f7f8f8">Paket Trial — 7 Hari</option>
-          <option value="1m" style="background:#12151a;color:#f7f8f8">Paket 1 Bulan (30 Hari)</option>
-          <option value="3m" style="background:#12151a;color:#f7f8f8">Paket 3 Bulan (90 Hari)</option>
-          <option value="6m" style="background:#12151a;color:#f7f8f8">Paket 6 Bulan (180 Hari)</option>
-          <option value="1y" style="background:#12151a;color:#f7f8f8">Paket 1 Tahun (365 Hari)</option>
-          <option value="custom_m" style="background:#12151a;color:#f7f8f8">Kustom Jumlah Bulan...</option>
-          <option value="expired" style="background:#12151a;color:#fa7777">⛔ Kunci / Langganan Habis</option>
-        </select>
-      </p>
-
-      <p id="custom-months-box" hidden>
-        <input name="custom_months" type="number" min="1" max="120" placeholder="Jumlah bulan (contoh: 2, 4, 12)" style="width:100%">
-      </p>
-
-      <button style="width:100%;margin-top:6px">Buat &amp; Jalankan Instance</button>
-    </form>
-    <p class="kv foot-note">Default resource: 1 CPU · 1.5 GB RAM · Kuota storage 8 GB.</p>
-  </div>
-
-  <!-- Manajemen Akun Pengguna -->
-  <div class="card">
-    <h2>Manajemen User</h2>
-    <div class="tablewrap">
-      <table class="usertable">
-        <thead>
-          <tr>
-            <th>User &amp; Kepemilikan</th>
-            <th style="text-align:right">Tindakan Akun</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for u in users %}
-          <tr>
-            <td>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <b>{{u.username}}</b>
-                <span class="badge" style="font-size:11px;padding:1px 6px">{{u.role}}</span>
-                {% if u.instances_owned %}
-                  <span class="badge" style="font-size:11px;padding:1px 6px;background:rgba(94,106,210,.12);color:#c7caff;border-color:rgba(94,106,210,.3)">{{ u.instance_count }} instance</span>
-                {% endif %}
-              </div>
-
-              {% if u.instances_owned %}
-              <!-- Daftar instance langsung di bawah pemilik: mengurangi risiko salah hapus akun -->
-              <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px">
-                {% for owned in u.instances_owned %}
-                  <a href="{{ url_for('instance_page',slug=owned.slug) }}" title="Buka instance {{ owned.slug }}" style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid {{ 'rgba(250,119,119,.38)' if owned.expiry.is_expired else 'var(--line2)' }};border-radius:6px;background:{{ 'rgba(250,119,119,.09)' if owned.expiry.is_expired else 'rgba(255,255,255,.035)' }};font-family:'JetBrains Mono',monospace;font-size:11.5px;color:{{ '#ffb3b3' if owned.expiry.is_expired else '#dfe2ff' }}">
-                    <span style="width:6px;height:6px;border-radius:50%;background:{{ '#fa7777' if owned.expiry.is_expired else ('#10b981' if owned.status=='running' else '#8a8f98') }}"></span>
-                    {{ owned.slug }}
-                    <span style="opacity:.75;font-family:inherit">· {{ 'expired' if owned.expiry.is_expired else owned.status }}</span>
-                  </a>
-                {% endfor %}
-              </div>
-              <div class="kv" style="font-size:11px;margin-top:5px">Klik nama instance untuk membukanya. Hapus User akan menghapus seluruh instance di atas.</div>
-              {% else %}
-                <div class="kv" style="font-size:12px;margin-top:4px;opacity:.7">tanpa instance</div>
-              {% endif %}
-            </td>
-            <td class="cell-actions">
-              <form method="post" action="{{url_for('admin_toggle_user',uid=u.id)}}" style="display:inline">
-                <button class="ghost" style="padding:5px 9px;font-size:12px">{{'Nonaktifkan' if u.is_active else 'Aktifkan'}}</button>
-              </form>
-              <form method="post" action="{{url_for('admin_reset_password',uid=u.id)}}" style="display:inline" onsubmit="return confirm('Reset password user {{u.username}} menjadi password acak baru?')">
-                <button class="ghost" style="padding:5px 9px;font-size:12px;color:var(--warn);border-color:rgba(245,191,88,.3)">Reset Password</button>
-              </form>
-              <form method="post" action="{{url_for('admin_delete_user',uid=u.id)}}" style="display:inline" onsubmit="return confirm('PERHATIAN: Hapus user {{u.username}} juga akan menghapus {{u.instance_count}} instance: {{u.slugs or 'tidak ada'}} beserta seluruh datanya. Tindakan ini permanen. Lanjutkan?')">
-                <button class="danger" style="padding:5px 9px;font-size:12px">Hapus Akun</button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+  <!-- 4 Kartu KPI Ringkas -->
+  <div class="kpi-grid">
+    <div class="kpi-card" style="cursor:pointer" onclick="switchAdminTab('tab-workspaces')">
+      <div class="kpi-label"><span>Workspace Aktif</span><span>⚡</span></div>
+      <div class="kpi-val">{{ running_inst }} <span class="kv" style="font-size:15px;font-weight:500">/ {{ total_inst }}</span></div>
+      <div class="kpi-sub">{{ expired_inst }} terkunci expired · {{ total_inst - running_inst }} nonaktif</div>
     </div>
-    
-    <!-- Form Tambah User -->
-    <div style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
-      <h3 style="font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px">Tambah Akun Baru</h3>
-      <form class="row" method="post" action="{{url_for('admin_create_user')}}" style="gap:6px">
-        <input name="username" placeholder="Username baru" required style="flex:1;min-width:110px">
-        <input name="password" type="password" placeholder="Password opsional" style="flex:1;min-width:110px">
-        <select name="role" style="padding:8px">
-          <option value="user">user</option>
-          <option value="admin">admin</option>
-        </select>
-        <button style="padding:8px 14px">Tambah</button>
-      </form>
+    <div class="kpi-card" style="cursor:pointer" onclick="switchAdminTab('tab-users')">
+      <div class="kpi-label"><span>Akun Pengguna</span><span>👥</span></div>
+      <div class="kpi-val">{{ users|length }}</div>
+      <div class="kpi-sub">{{ users|selectattr('is_active')|list|length }} akun aktif terdaftar</div>
+    </div>
+    <div class="kpi-card" style="cursor:pointer" onclick="switchAdminTab('tab-workspaces')">
+      <div class="kpi-label"><span>Antrean Registrasi</span><span>📩</span></div>
+      <div class="kpi-val" style="color:{{ 'var(--warn)' if pending_reqs > 0 else '#fff' }}">{{ pending_reqs }}</div>
+      <div class="kpi-sub">{{ 'Menunggu persetujuan admin' if pending_reqs > 0 else 'Semua permintaan sudah diproses' }}</div>
+    </div>
+    <div class="kpi-card" style="cursor:pointer" onclick="switchAdminTab('tab-system')">
+      <div class="kpi-label"><span>Kesehatan Host</span><span>🖥️</span></div>
+      {% if host_health %}
+      <div class="kpi-val" style="color:{{ 'var(--err)' if host_health.ram_pct >= 88 else ('var(--warn)' if host_health.ram_pct >= 75 else 'var(--ok)') }}">{{ host_health.ram_pct }}% <span class="kv" style="font-size:14px;font-weight:500">RAM</span></div>
+      <div class="kpi-sub">Disk {{ host_health.disk_pct }}% · Load {{ host_health.load_1m }}</div>
+      {% else %}
+      <div class="kpi-val">—</div>
+      <div class="kpi-sub">Metrik host tidak tersedia</div>
+      {% endif %}
     </div>
   </div>
-</div>
 
-<!-- Manajemen Permintaan Akses dari Landing Page (Onboarding Queue) -->
-<details class="card" style="margin-top:18px" {{ 'open' if requests_queue and (requests_queue|selectattr('status','equalto','pending')|list|length > 0) else '' }}>
-  <summary class="logsum">
-    <b>📩 Antrean Permintaan Workspace</b>
-    {% set pending_reqs = (requests_queue|selectattr('status','equalto','pending')|list|length) if requests_queue else 0 %}
+  <!-- Navigasi Sub-Tab Admin -->
+  <div class="subtabs" role="tablist">
+    <button type="button" class="subtab-btn active" data-tab="tab-workspaces" onclick="switchAdminTab('tab-workspaces')">
+      🧩 Workspace &amp; Antrean
+      {% if pending_reqs > 0 %}<span class="subtab-pill warn">{{ pending_reqs }} baru</span>{% else %}<span class="subtab-pill">{{ total_inst }}</span>{% endif %}
+    </button>
+    <button type="button" class="subtab-btn" data-tab="tab-users" onclick="switchAdminTab('tab-users')">
+      👥 Pengguna &amp; Provisioning <span class="subtab-pill">{{ users|length }}</span>
+    </button>
+    <button type="button" class="subtab-btn" data-tab="tab-system" onclick="switchAdminTab('tab-system')">
+      🚀 Sistem &amp; Master Bibit
+      <span id="tab-seed-pill" class="subtab-pill" style="display:none">update</span>
+    </button>
+    <button type="button" class="subtab-btn" data-tab="tab-billing" onclick="switchAdminTab('tab-billing')">
+      💳 Paket Harga &amp; Audit
+    </button>
+  </div>
+
+  <!-- TAB 1: WORKSPACE & ANTREAN -->
+  <div id="tab-workspaces" class="subtab-panel active">
     {% if pending_reqs > 0 %}
-      <span class="badge b-part" style="font-size:11px;margin-left:8px">{{ pending_reqs }} menunggu tinjauan</span>
-    {% else %}
-      <span class="kv" style="font-size:12px;margin-left:8px">(Tidak ada permintaan baru)</span>
+    <div class="card" style="border-color:rgba(245,191,88,.35);background:linear-gradient(180deg,rgba(245,191,88,.06),rgba(255,255,255,.015))">
+      <div class="card-head">
+        <div>
+          <h3 style="margin:0;color:#ffd98a">📩 Antrean Permintaan Workspace ({{ pending_reqs }} Menunggu)</h3>
+          <div class="kv" style="font-size:12.5px">Permintaan masuk dari halaman registrasi publik.</div>
+        </div>
+      </div>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Pemohon &amp; Kontak</th>
+              <th>Workspace</th>
+              <th>Paket</th>
+              <th>Catatan</th>
+              <th style="text-align:right">Keputusan</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for req in requests_queue if req.status == 'pending' %}
+            <tr>
+              <td>
+                <b>{{ req.name }}</b>
+                <div class="mono" style="font-size:11.5px;color:var(--acc2)">{{ req.contact }}</div>
+                <div class="kv" style="font-size:11px">{{ req.created_label }}</div>
+              </td>
+              <td><code style="font-size:12.5px">{{ req.desired_slug }}</code></td>
+              <td><span class="badge" style="font-size:11px">{{ req.plan_id }}</span></td>
+              <td class="kv" style="font-size:12px;max-width:220px">{{ req.notes or '—' }}</td>
+              <td style="text-align:right;white-space:nowrap">
+                <form method="post" action="{{ url_for('admin_approve_request', req_id=req.id) }}" data-heavy="1" data-loader-msg="Menyiapkan akun &amp; container workspace..." style="display:inline-flex;gap:5px;align-items:center">
+                  <select name="plan" style="padding:4px 6px;font-size:11.5px">
+                    <option value="7d">Trial 7d</option>
+                    <option value="1m" selected>1 Bulan</option>
+                    <option value="3m">3 Bulan</option>
+                    <option value="1y">1 Tahun</option>
+                    <option value="lifetime">Lifetime</option>
+                  </select>
+                  <button class="ghost" style="padding:5px 10px;font-size:11.5px;color:var(--ok);border-color:rgba(16,185,129,.35)">✓ Setujui &amp; Buat</button>
+                </form>
+                <form method="post" action="{{ url_for('admin_reject_request', req_id=req.id) }}" style="display:inline;margin-left:4px" onsubmit="return confirm('Tolak permintaan dari {{ req.name }}?')">
+                  <button class="danger" style="padding:5px 10px;font-size:11.5px">Tolak</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
     {% endif %}
-  </summary>
-  <div class="tablewrap" style="margin-top:14px">
-    <table>
-      <thead>
-        <tr>
-          <th>Pemohon &amp; Kontak</th>
-          <th>Workspace Diminta</th>
-          <th>Paket</th>
-          <th>Catatan</th>
-          <th>Status</th>
-          <th style="text-align:right">Keputusan Admin</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for req in requests_queue %}
-        <tr>
-          <td>
-            <b>{{ req.name }}</b>
-            <div class="mono" style="font-size:11.5px;color:var(--acc2)">{{ req.contact }}</div>
-            <div class="kv" style="font-size:11px">{{ req.created_label }}</div>
-          </td>
-          <td><code style="font-size:12.5px">{{ req.desired_slug }}</code></td>
-          <td><span class="badge" style="font-size:11px">{{ req.plan_id }}</span></td>
-          <td class="kv" style="font-size:12px;max-width:220px">{{ req.notes or '—' }}</td>
-          <td>
-            <span class="badge {{ 'b-part' if req.status=='pending' else ('b-run' if req.status=='approved' else 'b-err') }}" style="font-size:11px">{{ req.status }}</span>
-            {% if req.review_note %}<div class="kv" style="font-size:11px;margin-top:3px">{{ req.review_note }}</div>{% endif %}
-          </td>
-          <td style="text-align:right;white-space:nowrap">
-            {% if req.status == 'pending' %}
-            <form method="post" action="{{ url_for('admin_approve_request', req_id=req.id) }}" style="display:inline-flex;gap:4px;align-items:center">
-              <select name="plan" style="padding:4px 6px;font-size:11px;background:#12151a;color:#f7f8f8">
-                <option value="7d">Trial 7d</option>
-                <option value="1m" selected>1 Bulan</option>
-                <option value="3m">3 Bulan</option>
-                <option value="1y">1 Tahun</option>
-                <option value="lifetime">Lifetime</option>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 style="margin:0 0 3px">Daftar Instance Aktif &amp; Masa Berlangganan</h2>
+          <div class="kv" style="font-size:12.5px">Kelola status, masa aktif, kuota resource, serta update container per instance.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span id="bulk-update-status" class="kv" style="font-size:12px;display:none"></span>
+          <form method="post" action="{{ url_for('admin_update_all_instances') }}" onsubmit="return confirm('Update instance aktif yang memiliki pembaruan Hermes/9Router secara background?')">
+            <button type="submit" id="btn-update-all-inst" class="ghost" style="font-size:12px;padding:6px 12px;color:var(--acc2);border-color:rgba(130,143,255,.35)">🔄 Update Instance Usang</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="search-wrap">
+          <input type="search" id="inst-search" placeholder="Cari nama workspace atau pemilik…" oninput="filterInstances()">
+        </div>
+        <div class="filter-pills">
+          <button type="button" class="filter-pill active" data-filter="all" onclick="setInstFilter('all', this)">Semua ({{ total_inst }})</button>
+          <button type="button" class="filter-pill" data-filter="running" onclick="setInstFilter('running', this)">Running ({{ running_inst }})</button>
+          <button type="button" class="filter-pill" data-filter="stopped" onclick="setInstFilter('stopped', this)">Stopped ({{ stopped_inst }})</button>
+          <button type="button" class="filter-pill" data-filter="expired" onclick="setInstFilter('expired', this)">Expired ({{ expired_inst }})</button>
+        </div>
+      </div>
+
+      <div class="tablewrap">
+        <table id="instances-table">
+          <thead>
+            <tr>
+              <th>Instance</th>
+              <th>Pemilik</th>
+              <th>Status</th>
+              <th>Masa Berlangganan</th>
+              <th>Disk</th>
+              <th>Limit (CPU / RAM / Disk)</th>
+              <th style="text-align:right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for i in instances %}
+            {% set row_state = 'expired' if i.expiry.is_expired else i.status %}
+            <tr class="inst-data-row" data-slug="{{ i.slug|lower }}" data-owner="{{ i.username|lower }}" data-state="{{ row_state }}">
+              <td>
+                <a class="slug" href="{{url_for('instance_page',slug=i.slug)}}"><b>{{i.slug}}</b></a>
+                <div class="mono" style="font-size:11px;color:var(--dim)">:{{i.hermes_port}} / :{{i.router_port}}</div>
+                {% if i.hermes_url %}
+                <div style="font-size:11px;margin-top:2px"><a href="{{ i.hermes_url }}" target="_blank" rel="noopener" style="color:var(--acc2)">{{ i.hermes_url|replace('https://','') }} ↗</a></div>
+                {% endif %}
+              </td>
+              <td><b>{{i.username}}</b></td>
+              <td>
+                {% if i.expiry.is_expired %}
+                  <span class="badge b-err" title="Masa aktif habis">expired</span>
+                {% else %}
+                  <span class="badge b-{{'run' if i.status=='running' else ('stop' if i.status=='stopped' else ('err' if i.status=='error' else 'part'))}}">{{i.status}}</span>
+                {% endif %}
+              </td>
+              <td>
+                <form method="post" action="{{url_for('admin_update_plan',slug=i.slug)}}" style="display:flex;flex-direction:column;gap:4px">
+                  <div style="font-size:12px;font-weight:600;color:{{ 'var(--err)' if i.expiry.is_expired else ('var(--warn)' if i.expiry.warning else 'var(--acc2)') }}">
+                    {{ '🔒 ' if i.expiry.is_expired else '' }}{{ i.expiry.label }}
+                  </div>
+                  <div style="display:inline-flex;gap:4px;align-items:center">
+                    <select name="plan" style="padding:3px 6px;font-size:11.5px">
+                      <option value="lifetime" {{ 'selected' if i.expires_at=='lifetime' else '' }}>Lifetime (Selamanya)</option>
+                      <option value="1d">1 Hari (Ujicoba)</option>
+                      <option value="2d">2 Hari (Ujicoba)</option>
+                      <option value="3d">3 Hari (Ujicoba)</option>
+                      <option value="7d">7 Hari (Trial)</option>
+                      <option value="1m">1 Bulan</option>
+                      <option value="3m">3 Bulan</option>
+                      <option value="6m">6 Bulan</option>
+                      <option value="1y">1 Tahun</option>
+                      <option value="expired" {{ 'selected' if i.expiry.is_expired else '' }} style="color:#fa7777">⛔ Kunci / Habis</option>
+                    </select>
+                    <button class="ghost" style="padding:3px 7px;font-size:11px">Set</button>
+                  </div>
+                </form>
+              </td>
+              <td class="mono" style="font-size:12px;white-space:nowrap">{{(i.disk/1048576)|round(0)|int}} MB</td>
+              <td>
+                <form class="limit-form" method="post" action="{{url_for('admin_update_limits',slug=i.slug)}}" style="display:inline-flex;align-items:center;gap:3px">
+                  <input name="cpu" value="{{i.cpu_limit}}" title="CPU Limit" style="width:44px;padding:3px 5px;font-size:11.5px;text-align:center">
+                  <input name="memory" value="{{i.memory_limit}}" title="RAM Limit" style="width:52px;padding:3px 5px;font-size:11.5px;text-align:center">
+                  <input name="storage" value="{{i.storage_limit}}" title="Storage Quota" style="width:42px;padding:3px 5px;font-size:11.5px;text-align:center">
+                  <button class="ghost" style="padding:3px 7px;font-size:11px">Set</button>
+                </form>
+              </td>
+              <td style="text-align:right;white-space:nowrap">
+                <form method="post" action="{{url_for('admin_update_instance_containers',slug=i.slug)}}" data-heavy="1" data-loader-msg="Memperbarui container {{ i.slug }}..." onsubmit="return confirm('Update instance {{i.slug}} ke versi image terbaru? (Data percakapan & database tetap aman)')" style="display:inline">
+                  <button type="submit" class="ghost" style="padding:4px 9px;font-size:11.5px;color:var(--acc2);border-color:rgba(130,143,255,.3)" title="Update container ke image master terbaru">🔄 Update</button>
+                </form>
+                <form method="post" action="{{url_for('admin_destroy',slug=i.slug)}}" data-heavy="1" data-loader-msg="Menghapus instance {{ i.slug }}..." onsubmit="return confirm('Hapus instance {{i.slug}}? PERHATIAN: Tindakan ini permanen.')" style="display:inline-flex;align-items:center;gap:5px;margin-left:4px">
+                  <label class="wipe-label" title="Centang jika ingin menghapus seluruh file & folder data di disk"><input type="checkbox" name="wipe" value="1"> <span style="font-size:11.5px;color:var(--dim)">+data</span></label>
+                  <button class="danger" style="padding:4px 9px;font-size:11.5px">Hapus</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+            {% if not instances %}<tr><td colspan="7" class="empty">Belum ada instance yang aktif.</td></tr>{% endif %}
+          </tbody>
+        </table>
+      </div>
+      <p class="kv foot-note">💡 Instance yang kedaluwarsa otomatis dimatikan (stop) dan akses workspace terkunci hingga masa aktif diperpanjang.</p>
+    </div>
+
+    <!-- Riwayat Antrean Permintaan (Semua Status) -->
+    <details class="card" {{ 'open' if requests_queue and pending_reqs == 0 else '' }}>
+      <summary class="logsum">
+        <b>📋 Riwayat Seluruh Permintaan Workspace</b>
+        <span class="kv" style="font-size:12px;margin-left:6px">({{ requests_queue|length if requests_queue else 0 }} entri)</span>
+      </summary>
+      <div class="tablewrap" style="margin-top:12px">
+        <table>
+          <thead>
+            <tr><th>Pemohon</th><th>Workspace</th><th>Paket</th><th>Status</th><th>Tinjauan Admin</th></tr>
+          </thead>
+          <tbody>
+            {% for req in requests_queue %}
+            <tr>
+              <td><b>{{ req.name }}</b> <span class="mono kv" style="font-size:11.5px">({{ req.contact }})</span><div class="kv" style="font-size:11px">{{ req.created_label }}</div></td>
+              <td><code>{{ req.desired_slug }}</code></td>
+              <td><span class="badge" style="font-size:11px">{{ req.plan_id }}</span></td>
+              <td><span class="badge {{ 'b-part' if req.status=='pending' else ('b-run' if req.status=='approved' else 'b-err') }}" style="font-size:11px">{{ req.status }}</span></td>
+              <td class="kv" style="font-size:12px">{{ req.reviewed_by or '—' }}{% if req.review_note %} · {{ req.review_note }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+            {% if not requests_queue %}<tr><td colspan="5" class="empty">Belum ada pengajuan workspace dari landing page.</td></tr>{% endif %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+
+  <!-- TAB 2: PENGGUNA & PROVISIONING -->
+  <div id="tab-users" class="subtab-panel">
+    <div class="grid2">
+      <div class="card" style="margin:0">
+        <h2>➕ Buat Instance Baru</h2>
+        <p class="kv" style="font-size:12.5px;margin:0 0 12px">Alokasikan container Hermes + 9Router terisolasi untuk pengguna.</p>
+        <form method="post" action="{{url_for('admin_create_instance')}}" data-heavy="1" data-loader-msg="Membuat container & konfigurasi instance..." class="stackform">
+          <input id="create-inst-slug" name="slug" placeholder="Slug instance (misal: budi-ai)" required pattern="[a-z][a-z0-9-]{1,30}">
+          <input name="owner" placeholder="Username pemilik instance" required>
+          <input name="dash_password" placeholder="Password admin Hermes (opsional / acak)">
+          <div>
+            <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">Paket Masa Berlangganan:</label>
+            <select name="plan" id="create-plan-select" style="width:100%" onchange="document.getElementById('custom-months-box').hidden = this.value !== 'custom_m'">
+              <option value="lifetime">Lifetime (Selamanya)</option>
+              <option value="1d">Ujicoba — 1 Hari</option>
+              <option value="2d">Ujicoba — 2 Hari</option>
+              <option value="3d">Ujicoba — 3 Hari</option>
+              <option value="7d">Paket Trial — 7 Hari</option>
+              <option value="1m">Paket 1 Bulan (30 Hari)</option>
+              <option value="3m">Paket 3 Bulan (90 Hari)</option>
+              <option value="6m">Paket 6 Bulan (180 Hari)</option>
+              <option value="1y">Paket 1 Tahun (365 Hari)</option>
+              <option value="custom_m">Kustom Jumlah Bulan...</option>
+              <option value="expired" style="color:#fa7777">⛔ Kunci / Langganan Habis</option>
+            </select>
+          </div>
+          <div id="custom-months-box" hidden>
+            <input name="custom_months" type="number" min="1" max="120" placeholder="Jumlah bulan (contoh: 2, 4, 12)">
+          </div>
+          <button style="margin-top:4px">Buat &amp; Jalankan Instance</button>
+        </form>
+        <p class="kv foot-note">Default resource: 1 CPU · 1.5 GB RAM · Kuota storage 8 GB.</p>
+      </div>
+
+      <div class="card" style="margin:0;display:flex;flex-direction:column;justify-content:space-between">
+        <div>
+          <h2>👤 Tambah Akun Pengguna Baru</h2>
+          <p class="kv" style="font-size:12.5px;margin:0 0 12px">Buat akun panel baru untuk user atau administrator tambahan. Kosongkan password untuk generate acak otomatis.</p>
+          <form method="post" action="{{url_for('admin_create_user')}}" class="stackform">
+            <input name="username" placeholder="Username baru (huruf kecil/angka)" required>
+            <input name="password" type="password" placeholder="Password (opsional, acak jika kosong)">
+            <div>
+              <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">Peran Akun:</label>
+              <select name="role" style="width:100%">
+                <option value="user">user (Pemilik Workspace)</option>
+                <option value="admin">admin (Administrator Penuh)</option>
               </select>
-              <button class="ghost" style="padding:4px 9px;font-size:11.5px;color:var(--ok);border-color:rgba(16,185,129,.35)">✓ Setujui &amp; Buat</button>
-            </form>
-            <form method="post" action="{{ url_for('admin_reject_request', req_id=req.id) }}" style="display:inline;margin-left:4px" onsubmit="return confirm('Tolak permintaan dari {{ req.name }}?')">
-              <button class="danger" style="padding:4px 9px;font-size:11.5px">Tolak</button>
-            </form>
-            {% else %}
-              <span class="kv" style="font-size:11.5px">Diproses oleh {{ req.reviewed_by or 'admin' }}</span>
-            {% endif %}
-          </td>
-        </tr>
+            </div>
+            <button style="margin-top:4px">Buat Akun Pengguna</button>
+          </form>
+        </div>
+        <p class="kv foot-note">💡 Setelah akun dibuat, alokasikan workspace-nya menggunakan formulir di sebelah kiri.</p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:18px">
+      <div class="card-head">
+        <div>
+          <h2 style="margin:0 0 3px">Manajemen Akun Pengguna</h2>
+          <div class="kv" style="font-size:12.5px">Daftar akun beserta workspace yang dimiliki.</div>
+        </div>
+        <div class="search-wrap" style="max-width:280px">
+          <input type="search" id="user-search" placeholder="Cari username atau slug…" oninput="filterUsers()">
+        </div>
+      </div>
+      <div class="tablewrap">
+        <table class="usertable" id="users-table">
+          <thead>
+            <tr>
+              <th>User &amp; Kepemilikan</th>
+              <th style="text-align:right">Tindakan Akun</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for u in users %}
+            <tr class="user-data-row" data-search="{{ (u.username ~ ' ' ~ (u.slugs or ''))|lower }}">
+              <td>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <b>{{u.username}}</b>
+                  <span class="badge" style="font-size:11px;padding:1px 7px">{{u.role}}</span>
+                  {% if not u.is_active %}<span class="badge b-err" style="font-size:10.5px;padding:1px 7px">nonaktif</span>{% endif %}
+                  {% if u.instances_owned %}
+                    <span class="badge" style="font-size:11px;padding:1px 7px;background:rgba(94,106,210,.12);color:#c7caff;border-color:rgba(94,106,210,.3)">{{ u.instance_count }} instance</span>
+                  {% endif %}
+                </div>
+                {% if u.instances_owned %}
+                <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px">
+                  {% for owned in u.instances_owned %}
+                    <a href="{{ url_for('instance_page',slug=owned.slug) }}" title="Buka instance {{ owned.slug }}" style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid {{ 'rgba(250,119,119,.38)' if owned.expiry.is_expired else 'var(--line2)' }};border-radius:6px;background:{{ 'rgba(250,119,119,.09)' if owned.expiry.is_expired else 'rgba(255,255,255,.035)' }};font-family:'JetBrains Mono',monospace;font-size:11.5px;color:{{ '#ffb3b3' if owned.expiry.is_expired else '#dfe2ff' }}">
+                      <span style="width:6px;height:6px;border-radius:50%;background:{{ '#fa7777' if owned.expiry.is_expired else ('#10b981' if owned.status=='running' else '#8a8f98') }}"></span>
+                      {{ owned.slug }}
+                      <span style="opacity:.75;font-family:inherit">· {{ 'expired' if owned.expiry.is_expired else owned.status }}</span>
+                    </a>
+                  {% endfor %}
+                </div>
+                {% else %}
+                  <div class="kv" style="font-size:12px;margin-top:4px;opacity:.7">tanpa instance</div>
+                {% endif %}
+              </td>
+              <td class="cell-actions">
+                <form method="post" action="{{url_for('admin_toggle_user',uid=u.id)}}" style="display:inline">
+                  <button class="ghost" style="padding:5px 9px;font-size:12px">{{'Nonaktifkan' if u.is_active else 'Aktifkan'}}</button>
+                </form>
+                <form method="post" action="{{url_for('admin_reset_password',uid=u.id)}}" style="display:inline" onsubmit="return confirm('Reset password user {{u.username}} menjadi password acak baru?')">
+                  <button class="ghost" style="padding:5px 9px;font-size:12px;color:var(--warn);border-color:rgba(245,191,88,.3)">Reset PW</button>
+                </form>
+                <form method="post" action="{{url_for('admin_delete_user',uid=u.id)}}" data-heavy="1" data-loader-msg="Menghapus akun {{ u.username }}..." style="display:inline" onsubmit="return confirm('PERHATIAN: Hapus user {{u.username}} juga akan menghapus {{u.instance_count}} instance: {{u.slugs or 'tidak ada'}} beserta seluruh datanya. Tindakan ini permanen. Lanjutkan?')">
+                  <button class="danger" style="padding:5px 9px;font-size:12px">Hapus Akun</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: SISTEM & MASTER BIBIT -->
+  <div id="tab-system" class="subtab-panel">
+    {% if host_health %}
+    <div class="card" style="margin-top:0">
+      <div class="card-head">
+        <div>
+          <h2 style="margin:0 0 3px">🖥️ Kesehatan Server Host</h2>
+          <div class="kv" style="font-size:12.5px">Pemakaian sumber daya server fisik &amp; pembersihan Docker.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          {% if host_health.caddy_ok %}
+          <span class="badge b-run" style="font-size:11px">Ingress Caddy: online</span>
+          {% endif %}
+          <span class="badge b-run" style="font-size:11px">{{ host_health.running_containers }} container aktif</span>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px">
+        <div style="background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:10px;padding:12px 14px">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px">
+            <span class="kv">Memori RAM</span>
+            <b class="mono" style="color:{{ 'var(--err)' if host_health.ram_pct >= 88 else ('var(--warn)' if host_health.ram_pct >= 75 else 'var(--ok)') }}">{{ host_health.ram_used_gb }} / {{ host_health.ram_total_gb }} GB ({{ host_health.ram_pct }}%)</b>
+          </div>
+          <div class="pbar"><div class="pbar-fill {{ 'err' if host_health.ram_pct >= 88 else ('warn' if host_health.ram_pct >= 75 else 'ok') }}" style="width:{{ [host_health.ram_pct, 100]|min }}%"></div></div>
+        </div>
+        <div style="background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:10px;padding:12px 14px">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px">
+            <span class="kv">Penyimpanan Disk</span>
+            <b class="mono">{{ host_health.disk_used_gb }} / {{ host_health.disk_total_gb }} GB ({{ host_health.disk_pct }}%)</b>
+          </div>
+          <div class="pbar"><div class="pbar-fill {{ 'err' if host_health.disk_pct >= 90 else ('warn' if host_health.disk_pct >= 78 else 'ok') }}" style="width:{{ [host_health.disk_pct, 100]|min }}%"></div></div>
+        </div>
+        <div style="background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:10px;padding:12px 14px">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px">
+            <span class="kv">CPU Load (1m)</span>
+            <b class="mono" style="color:var(--acc2)">{{ host_health.load_1m }}</b>
+          </div>
+          {% if host_health.swap_total_gb > 0 %}
+          <div class="kv" style="font-size:11.5px;margin-top:6px">Swap: <span class="mono">{{ host_health.swap_used_gb }} / {{ host_health.swap_total_gb }} GB</span></div>
+          {% else %}
+          <div class="kv" style="font-size:11.5px;margin-top:6px">Dangling image: <span class="mono">{{ host_health.dangling_images or 0 }}</span></div>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if (host_health.dangling_images and host_health.dangling_images > 0) or host_health.orphans %}
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
+        {% if host_health.dangling_images and host_health.dangling_images > 0 %}
+        <form method="post" action="{{ url_for('admin_prune_images') }}" onsubmit="return confirm('Bersihkan {{ host_health.dangling_images }} image <none> lama yang tidak terpakai?')">
+          <button class="ghost" style="padding:6px 12px;font-size:12px;color:var(--warn);border-color:rgba(245,191,88,.35)">🗑️ Bersihkan {{ host_health.dangling_images }} Image &lt;none&gt;</button>
+        </form>
+        {% endif %}
+        {% if host_health.orphans %}
+        <form method="post" action="{{ url_for('admin_cleanup_orphans') }}" onsubmit="return confirm('Hapus {{ host_health.orphans|length }} container yatim yang tidak terdaftar di DB panel?')">
+          <button class="warnb" style="padding:6px 12px;font-size:12px">🧹 Bersihkan {{ host_health.orphans|length }} Container Yatim</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="card" id="admin-seed-box">
+      <div class="card-head">
+        <div>
+          <h2 style="margin:0 0 3px">🚀 Master Image Bibit (Hermes Agent &amp; 9Router)</h2>
+          <div class="kv" style="font-size:12.5px">Perbarui master image di background tanpa memutus koneksi panel. Instance baru otomatis memakai image ini.</div>
+        </div>
+        <button type="button" class="ghost" onclick="refreshSeedCheck()" style="font-size:12px;padding:5px 11px">↻ Cek Ulang</button>
+      </div>
+      <div class="grid2">
+        <div style="background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:10px;padding:16px">
+          <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:10px;gap:8px">
+            <h3 style="font-size:14.5px;margin:0">🌱 Master Bibit Hermes Agent</h3>
+            <span id="hermes-seed-badge" class="badge" style="font-size:10.5px">mengecek…</span>
+          </div>
+          <div style="background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.65">
+            <div><b>Versi Bibit Lokal:</b> <span id="hermes-seed-local" class="mono" style="color:var(--acc2)">memuat…</span></div>
+            <div><b>Versi Remote Git:</b> <span id="hermes-seed-remote" class="mono" style="color:#a7f3d0">memuat…</span></div>
+          </div>
+          <form method="post" action="{{ url_for('admin_update_hermes_seed') }}" onsubmit="return confirm('Mulai proses pull & build ulang image bibit Hermes Agent? Proses berjalan di background tanpa blocking.')">
+            <button type="submit" id="btn-rebuild-hermes" class="ghost" style="font-size:12px;padding:7px 14px;color:var(--acc2);border-color:rgba(130,143,255,.35)">🔄 Update &amp; Build Bibit Hermes</button>
+          </form>
+          <div id="seed-build-progress" class="kv" style="font-size:11.5px;margin-top:8px;display:none"></div>
+        </div>
+
+        <div style="background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:10px;padding:16px">
+          <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:10px;gap:8px">
+            <h3 style="font-size:14.5px;margin:0">🌱 Master Bibit 9Router Gateway</h3>
+            <span id="router-seed-badge" class="badge" style="font-size:10.5px">mengecek…</span>
+          </div>
+          <div style="background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.65">
+            <div><b>Digest Lokal:</b> <span id="router-seed-local" class="mono" style="color:var(--acc2)">memuat…</span></div>
+            <div><b>Digest Docker Hub:</b> <span id="router-seed-remote" class="mono" style="color:#a7f3d0">memuat…</span></div>
+          </div>
+          <form method="post" action="{{ url_for('admin_update_router_seed') }}" onsubmit="return confirm('Tarik (docker pull) image resmi terbaru 9Router dari Docker Hub di background?')">
+            <button type="submit" id="btn-pull-router" class="ghost" style="font-size:12px;padding:7px 14px;color:var(--ok);border-color:rgba(16,185,129,.35)">⬇️ Pull Image 9Router Terbaru</button>
+          </form>
+          <div id="router-pull-progress" class="kv" style="font-size:11.5px;margin-top:8px;display:none"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 4: PAKET HARGA & AUDIT -->
+  <div id="tab-billing" class="subtab-panel">
+    <details class="card" style="margin-top:0" open>
+      <summary class="logsum"><b>💳 Konfigurasi Paket Berlangganan (Landing Page)</b></summary>
+      <div style="display:flex;flex-direction:column;gap:14px;margin-top:14px">
+        {% for p in plans %}
+        <form method="post" action="{{ url_for('admin_update_pricing', plan_id=p.id) }}" class="card" style="margin:0;padding:16px;background:rgba(255,255,255,.02);border:1px solid var(--line2)">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <input name="name" value="{{ p.name }}" placeholder="Nama Paket" style="font-weight:700;font-size:14.5px;width:230px" required>
+              <span class="mono" style="font-size:11px;color:var(--dim)">ID: {{ p.id }}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <select name="is_active" style="padding:6px 10px;font-size:12px">
+                <option value="1" {{ 'selected' if p.is_active==1 else '' }}>Aktif (Tayang)</option>
+                <option value="0" {{ 'selected' if p.is_active==0 else '' }}>Nonaktif (Sembunyikan)</option>
+              </select>
+              <button style="padding:6px 14px;font-size:12px">Simpan Paket</button>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:10px;margin-bottom:12px">
+            <div>
+              <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Harga Asli (Rp):</label>
+              <input name="original_price" type="number" value="{{ p.original_price }}" style="width:100%;padding:6px 8px;font-size:13px" required>
+            </div>
+            <div>
+              <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Harga Promo (Rp):</label>
+              <input name="promo_price" type="number" value="{{ p.promo_price }}" style="width:100%;padding:6px 8px;font-size:13px" required>
+            </div>
+            <div>
+              <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Sisa Stok Slot:</label>
+              <input name="stock" type="number" value="{{ p.stock }}" style="width:100%;padding:6px 8px;font-size:13px;text-align:center" required>
+            </div>
+            <div>
+              <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Badge Label:</label>
+              <input name="badge" value="{{ p.badge }}" placeholder="Contoh: Terpopuler" style="width:100%;padding:6px 8px;font-size:13px">
+            </div>
+          </div>
+          <div>
+            <label class="kv" style="font-size:11.5px;display:block;margin-bottom:4px">Daftar Fitur Paket (1 baris per poin fitur):</label>
+            <textarea name="features" rows="3" style="width:100%;padding:8px 10px;font-size:12.5px;background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:6px;color:var(--tx);line-height:1.5" placeholder="Tuliskan poin-poin fitur...">{{ p.features|join('\n') }}</textarea>
+          </div>
+        </form>
         {% endfor %}
-        {% if not requests_queue %}<tr><td colspan="6" class="empty">Belum ada pengajuan workspace dari landing page.</td></tr>{% endif %}
-      </tbody>
-    </table>
-  </div>
-</details>
-
-<!-- Manajemen Konfigurasi Paket Berlangganan (Pricing) -->
-<details class="card" style="margin-top:18px" open>
-  <summary class="logsum"><b>💳 Konfigurasi Paket Berlangganan (Nama, Fitur, Harga &amp; Stok Landing Page)</b></summary>
-  <div style="display:flex;flex-direction:column;gap:18px;margin-top:16px">
-    {% for p in plans %}
-    <form method="post" action="{{ url_for('admin_update_pricing', plan_id=p.id) }}" class="card" style="margin:0;padding:16px;background:rgba(255,255,255,.02);border:1px solid var(--line2)">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
-        <div style="display:flex;align-items:center;gap:8px">
-          <input name="name" value="{{ p.name }}" placeholder="Nama Paket" style="font-weight:700;font-size:15px;width:240px" required>
-          <span class="mono" style="font-size:11px;color:var(--dim)">ID: {{ p.id }}</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px">
-          <select name="is_active" style="padding:6px 10px;font-size:12px">
-            <option value="1" {{ 'selected' if p.is_active==1 else '' }}>Aktif (Tayang)</option>
-            <option value="0" {{ 'selected' if p.is_active==0 else '' }}>Nonaktif (Sembunyikan)</option>
-          </select>
-          <button class="ghost" style="padding:6px 14px;font-size:12px;background:var(--acc);color:#fff">Simpan Paket</button>
-        </div>
       </div>
+      <p class="kv foot-note">💡 Perubahan paket langsung tersinkronisasi ke halaman beranda.</p>
+    </details>
 
-      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:10px;margin-bottom:12px">
+    <div class="card">
+      <div class="card-head">
         <div>
-          <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Harga Asli (Rp):</label>
-          <input name="original_price" type="number" value="{{ p.original_price }}" style="width:100%;padding:6px 8px;font-size:13px" required>
+          <h2 style="margin:0 0 3px">🛡️ Riwayat Aktivitas &amp; Audit Trail</h2>
+          <div class="kv" style="font-size:12px">{{ audits|length }} aktivitas terakhir · Waktu Makassar (WITA UTC+8)</div>
         </div>
-        <div>
-          <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Harga Promo (Rp):</label>
-          <input name="promo_price" type="number" value="{{ p.promo_price }}" style="width:100%;padding:6px 8px;font-size:13px" required>
-        </div>
-        <div>
-          <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Sisa Stok Slot:</label>
-          <input name="stock" type="number" value="{{ p.stock }}" style="width:100%;padding:6px 8px;font-size:13px;text-align:center" required>
-        </div>
-        <div>
-          <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Badge Label:</label>
-          <input name="badge" value="{{ p.badge }}" placeholder="Contoh: Terpopuler" style="width:100%;padding:6px 8px;font-size:13px">
+        <div class="search-wrap" style="max-width:260px">
+          <input type="search" id="audit-search" placeholder="Filter aktor atau aksi…" oninput="filterAudits()">
         </div>
       </div>
-
-      <div>
-        <label class="kv" style="font-size:11.5px;display:block;margin-bottom:4px">Daftar Fitur Paket (1 baris per poin fitur):</label>
-        <textarea name="features" rows="4" style="width:100%;padding:8px 10px;font-size:12.5px;font-family:inherit;background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:6px;color:var(--tx);line-height:1.5" placeholder="Tuliskan poin-poin fitur...">{{ p.features|join('\n') }}</textarea>
+      <div class="tablewrap">
+        <table id="audit-table">
+          <thead>
+            <tr><th>Waktu (WITA)</th><th>Aktor</th><th>Aksi</th><th>Rincian</th></tr>
+          </thead>
+          <tbody>
+            {% for a in audits %}
+            <tr class="audit-data-row" data-search="{{ (a.actor ~ ' ' ~ a.action ~ ' ' ~ a.detail)|lower }}">
+              <td class="mono" style="font-size:12px;white-space:nowrap">{{ a.ts }}</td>
+              <td><b>{{ a.actor }}</b></td>
+              <td><span class="badge" style="font-size:11px">{{ a.action }}</span></td>
+              <td class="mono" style="font-size:12px;color:var(--dim)">{{ a.detail }}</td>
+            </tr>
+            {% endfor %}
+            {% if not audits %}<tr><td colspan="4" class="empty">Belum ada catatan audit.</td></tr>{% endif %}
+          </tbody>
+        </table>
       </div>
-    </form>
-    {% endfor %}
-  </div>
-  <p class="kv foot-note">💡 Perubahan nama paket, poin fitur, harga, diskon promo, stok slot, atau status aktif langsung tersinkronisasi ke landing page beranda secara real-time.</p>
-</details>
-
-<!-- Manajemen Update Image Bibit (Admin Seed Update) -->
-<details class="card" style="margin-top:18px" open id="admin-seed-box">
-  <summary class="logsum"><b>🚀 Pembaruan Image Bibit (Hermes Agent &amp; 9Router)</b></summary>
-  <p class="kv" style="margin:8px 0 14px;font-size:13px">
-    Tarik versi terbaru dari repositori resmi untuk memperbarui master image. Setiap instance baru yang dibuat setelahnya akan otomatis menggunakan master image ini.
-  </p>
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
-    <div style="background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:10px;padding:16px">
-      <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:8px">
-        <h3 style="font-size:14.5px;margin:0">🌱 Master Bibit Hermes Agent</h3>
-        <span id="hermes-seed-badge" class="badge" style="font-size:10.5px">mengecek…</span>
-      </div>
-      
-      <div style="background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.6">
-        <div><b>Versi Bibit Lokal:</b> <span id="hermes-seed-local" class="mono" style="color:var(--acc2)">memuat…</span></div>
-        <div><b>Versi Remote Git:</b> <span id="hermes-seed-remote" class="mono" style="color:#a7f3d0">memuat…</span></div>
-      </div>
-
-      <form method="post" action="{{ url_for('admin_update_hermes_seed') }}" onsubmit="return confirm('Mulai proses pull & build ulang image bibit Hermes Agent? Proses berjalan di background tanpa blocking.')">
-        <button type="submit" id="btn-rebuild-hermes" class="ghost" style="font-size:12px;padding:7px 14px;color:var(--acc2);border-color:rgba(130,143,255,.35)">🔄 Update &amp; Build Bibit Hermes</button>
-      </form>
-      <div id="seed-build-progress" class="kv" style="font-size:11.5px;margin-top:8px;display:none"></div>
-    </div>
-
-    <div style="background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:10px;padding:16px">
-      <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:8px">
-        <h3 style="font-size:14.5px;margin:0">🌱 Master Bibit 9Router Gateway</h3>
-        <span id="router-seed-badge" class="badge" style="font-size:10.5px">mengecek…</span>
-      </div>
-      
-      <div style="background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.6">
-        <div><b>Digest Lokal:</b> <span id="router-seed-local" class="mono" style="color:var(--acc2)">memuat…</span></div>
-        <div><b>Digest Docker Hub:</b> <span id="router-seed-remote" class="mono" style="color:#a7f3d0">memuat…</span></div>
-      </div>
-
-      <form method="post" action="{{ url_for('admin_update_router_seed') }}" onsubmit="return confirm('Tarik (docker pull) image resmi terbaru 9Router dari Docker Hub di background?')">
-        <button type="submit" id="btn-pull-router" class="ghost" style="font-size:12px;padding:7px 14px;color:var(--ok);border-color:rgba(16,185,129,.35)">⬇️ Pull Image 9Router Terbaru</button>
-      </form>
-      <div id="router-pull-progress" class="kv" style="font-size:11.5px;margin-top:8px;display:none"></div>
     </div>
   </div>
-</details>
 
 <script>
+const ADMIN_TAB_KEY = 'myhermes_admin_tab';
+function switchAdminTab(tabId){
+  document.querySelectorAll('.subtab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
+  document.querySelectorAll('.subtab-panel').forEach(p => p.classList.toggle('active', p.id === tabId));
+  try { localStorage.setItem(ADMIN_TAB_KEY, tabId); } catch(e){}
+}
+(function restoreAdminTab(){
+  try {
+    const saved = localStorage.getItem(ADMIN_TAB_KEY);
+    if(saved && document.getElementById(saved)) switchAdminTab(saved);
+  } catch(e){}
+})();
+
+let currentInstFilter = 'all';
+function setInstFilter(flt, btn){
+  currentInstFilter = flt;
+  document.querySelectorAll('.filter-pill').forEach(b => b.classList.toggle('active', b === btn));
+  filterInstances();
+}
+function filterInstances(){
+  const q = (document.getElementById('inst-search')?.value || '').trim().toLowerCase();
+  document.querySelectorAll('.inst-data-row').forEach(row => {
+    const matchText = !q || row.dataset.slug.includes(q) || row.dataset.owner.includes(q);
+    const matchState = currentInstFilter === 'all' || row.dataset.state === currentInstFilter;
+    row.style.display = (matchText && matchState) ? '' : 'none';
+  });
+}
+function filterUsers(){
+  const q = (document.getElementById('user-search')?.value || '').trim().toLowerCase();
+  document.querySelectorAll('.user-data-row').forEach(row => {
+    row.style.display = (!q || row.dataset.search.includes(q)) ? '' : 'none';
+  });
+}
+function filterAudits(){
+  const q = (document.getElementById('audit-search')?.value || '').trim().toLowerCase();
+  document.querySelectorAll('.audit-data-row').forEach(row => {
+    row.style.display = (!q || row.dataset.search.includes(q)) ? '' : 'none';
+  });
+}
+
+let refreshSeedCheck = () => {};
 (async function initAdminSeedChecker(){
   const localEl = document.getElementById('hermes-seed-local');
   const remoteEl = document.getElementById('hermes-seed-remote');
@@ -416,11 +611,12 @@
   const rBtnEl = document.getElementById('btn-pull-router');
   const bulkEl = document.getElementById('bulk-update-status');
   const bulkBtn = document.getElementById('btn-update-all-inst');
+  const tabSeedPill = document.getElementById('tab-seed-pill');
   if(!localEl) return;
 
-  async function checkStatus(){
+  async function checkStatus(forceRefresh=false){
     try {
-      let r = await fetch('/admin/seeds/versions');
+      let r = await fetch('/admin/seeds/versions' + (forceRefresh ? '?refresh=1' : ''));
       if(!r.ok) return;
       let data = await r.json();
       let git = data.git || {};
@@ -429,6 +625,7 @@
       let rStat = data.router_status || {};
       let bulk = data.bulk_update_status || {};
       let needPoll = false;
+      let anySeedUpdate = false;
 
       if(localEl) localEl.textContent = git.local_commit || 'unknown';
       if(remoteEl) remoteEl.textContent = git.remote_commit || 'unknown';
@@ -445,10 +642,10 @@
           progEl.textContent = (seed.last_build.ok ? '✓ ' : '⚠️ ') + seed.last_build.message;
         }
         let isUpdated = false;
-        if(git.remote_sha) {
-          if(git.local_commit && git.local_commit.startsWith(git.remote_sha)) {
+        if(git.remote_sha){
+          if(git.local_commit && git.local_commit.startsWith(git.remote_sha)){
             isUpdated = true;
-          } else if(git.local_commit && git.local_commit.includes('Docker Image') && seed.last_build && seed.last_build.ok) {
+          } else if(git.local_commit && git.local_commit.includes('Docker Image') && seed.last_build && seed.last_build.ok){
             isUpdated = true;
           }
         }
@@ -457,6 +654,7 @@
             badgeEl.textContent = 'terbaru (up to date)';
             badgeEl.className = 'badge b-run';
           } else if(git.remote_sha) {
+            anySeedUpdate = true;
             badgeEl.textContent = 'tersedia update';
             badgeEl.className = 'badge b-err';
           } else {
@@ -482,6 +680,7 @@
         }
         if(rBadgeEl){
           if(rtr.has_update){
+            anySeedUpdate = true;
             rBadgeEl.textContent = 'tersedia update';
             rBadgeEl.className = 'badge b-err';
           } else if(rtr.up_to_date){
@@ -491,6 +690,16 @@
             rBadgeEl.textContent = 'official';
             rBadgeEl.className = 'badge b-run';
           }
+        }
+      }
+
+      if(tabSeedPill){
+        if(anySeedUpdate){
+          tabSeedPill.style.display = 'inline';
+          tabSeedPill.className = 'subtab-pill alert';
+          tabSeedPill.textContent = 'update';
+        } else {
+          tabSeedPill.style.display = 'none';
         }
       }
 
@@ -506,44 +715,47 @@
         }
       }
 
-      if(needPoll) setTimeout(checkStatus, 3000);
+      if(needPoll) setTimeout(() => checkStatus(false), 3000);
     } catch(e){}
   }
-  checkStatus();
+  refreshSeedCheck = () => { showToast('Memeriksa versi master terbaru...', 'warn', 1800); checkStatus(true); };
+  checkStatus(false);
 })();
 </script>
 
-
-<!-- Audit Trail Viewer untuk Admin -->
-<details class="card" style="margin-top:18px">
-  <summary class="logsum"><b>🛡️ Riwayat Aktivitas &amp; Audit Trail</b> <span class="kv" style="font-size:12px">({{ audits|length }} aktivitas terakhir · Waktu Makassar WITA UTC+8)</span></summary>
-  <div class="tablewrap" style="margin-top:14px">
-    <table>
-      <thead>
-        <tr><th>Waktu (WITA)</th><th>Aktor</th><th>Aksi</th><th>Rincian</th></tr>
-      </thead>
-      <tbody>
-        {% for a in audits %}
-        <tr>
-          <td class="mono" style="font-size:12px;white-space:nowrap">{{ a.ts }}</td>
-          <td><b>{{ a.actor }}</b></td>
-          <td><span class="badge" style="font-size:11px">{{ a.action }}</span></td>
-          <td class="mono" style="font-size:12px;color:var(--dim)">{{ a.detail }}</td>
-        </tr>
-        {% endfor %}
-        {% if not audits %}<tr><td colspan="4" class="empty">Belum ada catatan audit.</td></tr>{% endif %}
-      </tbody>
-    </table>
-  </div>
-</details>
 {% else %}
-<div class="card">
-  <h2>Instance Saya</h2>
+<div class="hero">
+  <div>
+    <h1>Workspace Saya</h1>
+    <p class="sub">Pilih workspace untuk mengelola asisten AI, model, dan channel WhatsApp/Telegram.</p>
+  </div>
+</div>
+
+<!-- Notifikasi Peringatan Masa Berlangganan -->
+{% for i in instances %}
+  {% if i.expiry and i.expiry.warning and not i.expiry.is_expired %}
+  <div class="flash" style="background:rgba(245,191,88,.12);border-color:rgba(245,191,88,.35);color:#ffd98a">
+    <span>⚠️ <b>Pemberitahuan Masa Aktif:</b> Instance <b>{{ i.slug }}</b> akan berakhir dalam <b>{{ i.expiry.label }}</b>. Harap hubungi administrator untuk memperpanjang masa aktif.</span>
+  </div>
+  {% elif i.expiry and i.expiry.is_expired %}
+  <div class="flash" style="background:rgba(250,119,119,.12);border-color:rgba(250,119,119,.35);color:#ffb3b3">
+    <span>⛔ <b>Langganan Berakhir:</b> Masa aktif instance <b>{{ i.slug }}</b> telah kedaluwarsa dan akses terkunci. Hubungi administrator untuk mengaktifkan kembali.</span>
+  </div>
+  {% endif %}
+{% endfor %}
+
+<div class="grid2">
   {% for i in instances %}
-  <div class="inst-row" style="padding:16px 4px">
+  <div class="card" style="margin:0;display:flex;flex-direction:column;justify-content:space-between;gap:14px">
     <div>
-      <div style="display:flex;align-items:center;gap:8px">
-        <a class="slug" href="{{ url_for('instance_page',slug=i.slug) if not i.expiry.is_expired else '#' }}" style="font-size:16px;font-weight:700">{{i.slug}}</a>
+      <div style="display:flex;justify-content:space-between;align-items:start;gap:10px;margin-bottom:8px">
+        <div>
+          <a class="slug" href="{{ url_for('instance_page',slug=i.slug) if not i.expiry.is_expired else '#' }}" style="font-size:18px;font-weight:700">{{i.slug}}</a>
+          <div class="kv mono" style="font-size:11.5px;margin-top:2px">Storage: {{(i.disk/1048576)|round(1)}} MB / {{ i.storage_limit }}</div>
+        </div>
+        <span class="badge b-{{'run' if i.status=='running' else ('stop' if i.status=='stopped' else 'part')}}">{{i.status}}</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
         {% if i.expiry.is_expired %}
           <span class="badge b-err" style="font-size:11px">Langganan Habis</span>
         {% elif i.expiry.warning %}
@@ -551,25 +763,26 @@
         {% else %}
           <span class="badge b-run" style="font-size:11px">Aktif</span>
         {% endif %}
-      </div>
-      <div class="kv" style="font-size:13px;margin-top:4px">
-        Masa Berlangganan: <b style="color:{{ 'var(--err)' if i.expiry.is_expired else ('var(--warn)' if i.expiry.warning else 'var(--tx)') }}">{{ i.expiry.label }}</b>
+        <span class="kv" style="font-size:12.5px">Masa aktif: <b style="color:{{ 'var(--err)' if i.expiry.is_expired else ('var(--warn)' if i.expiry.warning else 'var(--tx)') }}">{{ i.expiry.label }}</b></span>
       </div>
     </div>
-    <div class="inst-side">
-      <span class="badge b-{{'run' if i.status=='running' else 'stop'}}">{{i.status}}</span>
+
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line)">
       {% if i.expiry.is_expired %}
-        <button class="ghost" disabled style="opacity:.5;cursor:not-allowed">Terkunci (Expired)</button>
+        <button class="ghost" disabled style="opacity:.5;cursor:not-allowed;width:100%">🔒 Terkunci (Expired)</button>
       {% else %}
-        <a class="btn-primary" href="{{url_for('instance_page',slug=i.slug)}}" style="padding:6px 14px;font-size:13px;border-radius:8px">Kelola Workspace →</a>
+        <a class="btn-primary" href="{{url_for('instance_page',slug=i.slug)}}" style="padding:8px 15px;font-size:13px;border-radius:8px">Kelola Workspace →</a>
+        {% if i.hermes_url and i.status == 'running' %}
+        <a class="ghost backlink" href="{{ i.hermes_url }}" target="_blank" rel="noopener" style="padding:7px 12px;font-size:12.5px">Buka Hermes ↗</a>
+        {% endif %}
       {% endif %}
     </div>
   </div>
   {% else %}
-  <p class="empty">Belum ada instance yang dialokasikan untuk akun Anda. Hubungi administrator.</p>
+  <div class="card" style="grid-column:1 / -1">
+    <p class="empty" style="margin:0;text-align:center">Belum ada instance yang dialokasikan untuk akun Anda. Hubungi administrator.</p>
+  </div>
   {% endfor %}
 </div>
 {% endif %}
 {% endblock %}
-
-

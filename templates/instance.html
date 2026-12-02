@@ -1,11 +1,27 @@
 {% extends "base.html" %}
 {% block body %}
-<div class="hero"><div><h1>{{ inst.slug }}</h1><p class="sub">Kelola Hermes, model, dan channel pesan dari satu halaman.</p></div><span id="inst-status-badge" class="badge b-{{'run' if inst.status=='running' else 'stop'}}">{{ inst.status }}</span></div>
+<div class="breadcrumb">
+  <a href="{{ url_for('dashboard') }}">← Semua Workspace</a>
+  <span class="sep">/</span>
+  <span style="color:var(--tx);font-weight:600">{{ inst.slug }}</span>
+  {% if d.expiry and d.expiry.label %}
+  <span class="sep">·</span>
+  <span class="kv">{{ d.expiry.label }}</span>
+  {% endif %}
+</div>
 
-<!-- Peringatan Masa Aktif di Halaman Dasbor Instance (Jika Mendekati Habis <= 3 Hari) -->
+<div class="hero">
+  <div>
+    <h1>{{ inst.slug }}</h1>
+    <p class="sub">Kelola Hermes Agent, pilihan model 9Router, dan channel pesan dari satu dasbor terpadu.</p>
+  </div>
+  <span id="inst-status-badge" class="badge b-{{'run' if inst.status=='running' else ('stop' if inst.status=='stopped' else 'part')}}">{{ inst.status }}</span>
+</div>
+
+<!-- Peringatan Masa Aktif (Jika Mendekati Habis <= 3 Hari) -->
 {% if d.expiry and d.expiry.warning and not d.expiry.is_expired %}
 <div class="flash" style="background:rgba(245,191,88,.12);border-color:rgba(245,191,88,.35);color:#ffd98a;margin-bottom:16px">
-  ⚠️ <b>Pemberitahuan Masa Aktif:</b> Masa berlangganan instance ini akan berakhir dalam <b>{{ d.expiry.label }}</b>. Harap hubungi admin untuk perpanjangan.
+  <span>⚠️ <b>Pemberitahuan Masa Aktif:</b> Masa berlangganan instance ini akan berakhir dalam <b>{{ d.expiry.label }}</b>. Harap hubungi admin untuk perpanjangan.</span>
 </div>
 {% endif %}
 
@@ -17,94 +33,238 @@
   <a class="nav-tab-item {{ 'active' if active_tab=='settings' else '' }}" href="{{ url_for('instance_settings_page', slug=inst.slug) }}">⚙️ Menu Setting</a>
 </div>
 
-<div class="grid2">
+<div class="grid2" style="align-items:start">
+  <!-- Kartu 1: Akses Layanan & Kontrol -->
+  <section class="card" style="margin:0;display:flex;flex-direction:column;gap:14px">
+    <div>
+      <h2>🌐 Akses Layanan &amp; Kontrol</h2>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+        <div id="hermes-link" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:rgba(0,0,0,.25)">
+          {% if inst.hermes_url %}
+            <a class="svc-link" href="{{inst.hermes_url}}" target="_blank" rel="noopener">Buka Hermes Web UI ↗</a>
+            <button type="button" class="copy-btn" onclick="copyText('{{inst.hermes_url}}', this)">Salin URL</button>
+          {% else %}
+            <span class="kv" style="font-size:13px">Menyiapkan alamat Hermes…</span>
+          {% endif %}
+        </div>
+        <div id="router-link" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:rgba(0,0,0,.25)">
+          {% if inst.router_url %}
+            <a class="svc-link" href="{{inst.router_url}}/dashboard" target="_blank" rel="noopener">Buka 9Router Dashboard ↗</a>
+            <button type="button" class="copy-btn" onclick="copyText('{{inst.router_url}}/dashboard', this)">Salin URL</button>
+          {% else %}
+            <span class="kv" style="font-size:13px">Menyiapkan alamat 9Router…</span>
+          {% endif %}
+        </div>
+      </div>
+
+      <!-- Kredensial Akordion -->
+      <details class="service-creds" style="border:1px solid var(--line);border-radius:9px;background:rgba(255,255,255,.02);padding:0 12px">
+        <summary class="logsum" style="padding:9px 0;font-size:13px;font-weight:600;color:#c7caff">🔐 Tampilkan Kredensial Login</summary>
+        <div class="kv" style="font-size:12px;margin:0 0 8px">Password admin lokal untuk akses Hermes dan 9Router.</div>
+        <pre id="creds" class="mono" style="margin:0 0 8px;white-space:pre-wrap"></pre>
+        <div style="margin-bottom:10px;display:flex;justify-content:flex-end">
+          <button type="button" id="copy-creds-btn" class="copy-btn" hidden onclick="copyText(document.getElementById('creds').textContent, this)">📋 Salin Kredensial</button>
+        </div>
+      </details>
+    </div>
+
+    <div class="btnrow" style="align-items:center;margin:0">
+      <form method="post" action="{{url_for('instance_action',slug=inst.slug)}}"><input type="hidden" name="do" value="start"><button class="{{ 'ghost' if inst.status=='running' else '' }}" style="padding:8px 14px" {{ 'disabled title="Instance sudah aktif"' if inst.status=='running' else '' }}>▶ Start</button></form>
+      <form method="post" action="{{url_for('instance_action',slug=inst.slug)}}"><input type="hidden" name="do" value="restart"><button class="warnb" style="padding:8px 14px">↻ Restart</button></form>
+      <form method="post" action="{{url_for('instance_action',slug=inst.slug)}}"><input type="hidden" name="do" value="stop"><button class="danger" style="padding:8px 14px" {{ 'disabled title="Instance sudah berhenti"' if inst.status=='stopped' else '' }}>■ Stop</button></form>
+    </div>
+
+    <div style="border:1px solid var(--line);border-radius:10px;padding:12px;background:rgba(0,0,0,.25)">
+      <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+        <span class="kv" style="font-size:12px;font-weight:600">Pembaruan Container</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="ghost" id="btn-check-version" style="font-size:12px;padding:6px 11px">🔍 Cek Versi</button>
+          <form method="post" id="form-user-update" action="{{url_for('instance_action',slug=inst.slug)}}" data-heavy="1" data-loader-msg="Memperbarui container workspace (data tetap aman)..." onsubmit="return confirm('Update instance ke versi image Hermes & 9Router terbaru? Seluruh riwayat dan data percakapan Anda tetap tersimpan aman.')" hidden>
+            <input type="hidden" name="do" value="update">
+            <button type="submit" class="ghost" style="color:#a7f3d0;border-color:rgba(16,185,129,.4);background:rgba(16,185,129,.12);font-weight:600;padding:6px 12px;font-size:12px">✨ Update Sekarang</button>
+          </form>
+        </div>
+      </div>
+      <div id="version-check-result" class="kv" style="font-size:12px;margin-top:8px;line-height:1.5" hidden></div>
+    </div>
+  </section>
+
+  <!-- Kartu 2: Kapasitas & Resource Real-Time -->
+  <section class="card" style="margin:0;display:flex;flex-direction:column;gap:14px">
+    <div>
+      <h2>📊 Kapasitas &amp; Sumber Daya</h2>
+      <table class="kvtable">
+        <thead><tr><th>Layanan</th><th>CPU</th><th>Memori (Limit {{ inst.memory_limit }})</th></tr></thead>
+        <tbody>
+          <tr><td><b>Hermes Agent</b></td><td class="mono" id="h-cpu">{{d.stats_hermes.cpu if d.stats_hermes else '—'}}</td><td class="mono" id="h-mem">{{d.stats_hermes.mem if d.stats_hermes else '—'}}</td></tr>
+          <tr><td><b>9Router Proxy</b></td><td class="mono" id="r-cpu">{{d.stats_router.cpu if d.stats_router else '—'}}</td><td class="mono" id="r-mem">{{d.stats_router.mem if d.stats_router else '—'}}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div style="padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:rgba(0,0,0,.25)">
+      <div style="display:flex;justify-content:space-between;font-size:12.5px">
+        <span class="kv">Pemakaian Penyimpanan</span>
+        <b class="mono" id="d-disk">{{(d.disk/1048576)|round(1)}} MB / {{inst.storage_limit}}</b>
+      </div>
+      <div class="pbar"><div id="d-disk-bar" class="pbar-fill ok" style="width:0%"></div></div>
+      <div class="kv" style="font-size:11.5px;margin-top:8px">Alokasi paket: <span class="mono">{{ inst.cpu_limit }} CPU · {{ inst.memory_limit }} RAM · {{ inst.storage_limit }} Disk</span></div>
+    </div>
+  </section>
+</div>
+
+<!-- Fokus AI: Model Aktif & Test Chat -->
 <section class="card">
-  <h2>Akses layanan</h2>
-  <p id="hermes-link">{% if inst.hermes_url %}<a class="svc-link" href="{{inst.hermes_url}}" target="_blank" rel="noopener">Buka Hermes ↗</a>{% else %}Menyiapkan alamat Hermes…{% endif %}</p>
-  <p id="router-link">{% if inst.router_url %}<a class="svc-link" href="{{inst.router_url}}/dashboard" target="_blank" rel="noopener">Buka 9Router ↗</a>{% else %}Menyiapkan alamat 9Router…{% endif %}</p>
+  <div class="card-head" style="margin-bottom:10px">
+    <div>
+      <h2 style="margin:0">🤖 Model AI &amp; Playground Uji Coba</h2>
+    </div>
+    <div class="btnrow" style="margin:0">
+      <button type="button" class="ghost" id="btn-probe-active-model" style="font-size:12.5px;color:#51d39b;border-color:rgba(16,185,129,.35)">🩺 Uji Koneksi</button>
+      <button type="button" class="ghost" id="open-quick-model" style="color:var(--acc2);border-color:rgba(130,143,255,.3)">⚡ Pilih Model Cepat</button>
+    </div>
+  </div>
 
-  <!-- Kredensial ditempatkan di antara link layanan dan kontrol instance; data tetap tersembunyi di dalam akordion -->
-  <details class="service-creds" style="margin:14px 0;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.02);padding:0 12px">
-    <summary style="cursor:pointer;padding:9px 0;font-size:13px;font-weight:600;color:#c7caff">🔐 Tampilkan Kredensial</summary>
-    <div class="kv" style="font-size:12px;margin:0 0 8px">Password admin lokal untuk akses Hermes dan 9Router.</div>
-    <pre id="creds" class="mono" style="margin:0 0 12px;white-space:pre-wrap"></pre>
-  </details>
+  <div class="model-info-row" style="margin-bottom:10px">
+    <div>
+      <div class="kv" style="font-size:12px">Model Utama Aktif:</div>
+      <b class="active-model-name mono" id="active-model-label">{{ d.current_model.model }}</b>
+      <div class="kv" style="font-size:12px;margin-top:2px" id="active-provider-label">Provider: {{ d.current_model.provider }}</div>
+    </div>
+    <button type="button" class="copy-btn" onclick="copyText(document.getElementById('active-model-label').textContent, this)">Salin ID Model</button>
+  </div>
+  <div id="probe-active-status" class="kv" style="font-size:12px;margin-bottom:10px" hidden></div>
 
-  <div class="btnrow" style="align-items:center">
-    <form method="post" action="{{url_for('instance_action',slug=inst.slug)}}"><input type="hidden" name="do" value="start"><button>Start</button></form>
-    <form method="post" action="{{url_for('instance_action',slug=inst.slug)}}"><input type="hidden" name="do" value="restart"><button class="warnb">Restart</button></form>
-    <form method="post" action="{{url_for('instance_action',slug=inst.slug)}}"><input type="hidden" name="do" value="stop"><button class="danger">Stop</button></form>
-    
-    <!-- Tombol Cek Versi & Update Kondisional -->
-    <button type="button" class="ghost" id="btn-check-version" style="font-size:13px;padding:9px 14px">🔍 Cek Versi Terbaru</button>
+  <!-- Quick Model Selector Box -->
+  <div id="quick-model-box" hidden class="panelbox" style="margin-bottom:14px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <h3 style="margin:0">Pilih Model Cepat (Katalog Live 9Router)</h3>
+      <button type="button" class="ghost" onclick="document.getElementById('quick-model-box').hidden=true" style="padding:4px 9px;font-size:12px">Tutup ✕</button>
+    </div>
+    <p class="kv" style="font-size:12.5px;margin:0 0 10px">Pilih dari preset populer, jelajahi seluruh katalog live dari 9Router Anda, atau ketik manual.</p>
 
-    <form method="post" id="form-user-update" action="{{url_for('instance_action',slug=inst.slug)}}" onsubmit="return confirm('Update instance ke versi image Hermes & 9Router terbaru? Seluruh riwayat dan data percakapan Anda tetap tersimpan aman.')" hidden>
-      <input type="hidden" name="do" value="update">
-      <button type="submit" class="ghost" style="color:#a7f3d0;border-color:rgba(16,185,129,.4);background:rgba(16,185,129,.1);font-weight:600">✨ Update ke Versi Terbaru</button>
+    <div class="btnrow" style="margin-bottom:12px">
+      <button type="button" class="ghost" onclick="setQuickModel('qd/qmodel_38max')" style="font-size:12px">qd/qmodel_38max</button>
+      <button type="button" class="ghost" onclick="setQuickModel('alicode-intl/qwen3.5-plus')" style="font-size:12px">qwen3.5-plus</button>
+      <button type="button" class="ghost" onclick="setQuickModel('oc/muse-spark-1.2-contributor-free')" style="font-size:12px">muse-spark (free)</button>
+      <button type="button" class="ghost" onclick="setQuickModel('oc/hy3-free')" style="font-size:12px">hy3-free</button>
+    </div>
+
+    <div style="background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
+        <select id="catalog-provider-filter" style="padding:6px 10px;font-size:12px">
+          <option value="">Semua Provider</option>
+        </select>
+        <input id="catalog-model-search" placeholder="Cari model (misal: gemini, claude, qwen, deepseek)..." style="flex:1;min-width:180px;padding:6px 10px;font-size:12.5px">
+        <button type="button" class="ghost" id="btn-refresh-catalog" style="padding:5px 10px;font-size:12px">↻ Muat Ulang</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="catalog-model-select" style="flex:1;min-width:220px;padding:7px 10px;font-size:12.5px">
+          <option value="">Memuat katalog model 9Router…</option>
+        </select>
+        <button type="button" class="ghost" id="btn-probe-selected" style="padding:6px 12px;font-size:12px">🩺 Uji</button>
+        <button type="button" id="btn-apply-catalog" style="padding:6px 14px;font-size:12.5px">Pasang</button>
+      </div>
+      <div id="catalog-meta" class="kv" style="font-size:11.5px;margin-top:6px"></div>
+    </div>
+
+    <form id="custom-model-form" class="row">
+      <input id="custom-model-input" placeholder="Atau ketik ID Model (misal: qd/qmodel_38max, claude-3-5-sonnet...)" style="flex:1" required>
+      <button>Terapkan Model</button>
     </form>
-  </div>
-  <div id="version-check-result" class="kv" style="font-size:12px;margin-top:8px;line-height:1.5" hidden></div>
-</section>
-<section class="card"><h2>Kapasitas</h2><table class="kvtable"><tr><th></th><th>CPU</th><th>Memori</th></tr><tr><td>Hermes</td><td id="h-cpu">{{d.stats_hermes.cpu if d.stats_hermes else '—'}}</td><td id="h-mem">{{d.stats_hermes.mem if d.stats_hermes else '—'}}</td></tr><tr><td>9Router</td><td id="r-cpu">{{d.stats_router.cpu if d.stats_router else '—'}}</td><td id="r-mem">{{d.stats_router.mem if d.stats_router else '—'}}</td></tr><tr><td>Data</td><td colspan="2" id="d-disk">{{(d.disk/1048576)|round(1)}} MB / {{inst.storage_limit}}</td></tr></table></section>
-</div>
-
-<section class="card"><h2>Model</h2>
-<div class="model-info-row">
-  <div>
-    <div class="kv">Model Aktif:</div>
-    <b class="active-model-name mono" id="active-model-label">{{ d.current_model.model }}</b>
-    <div class="kv" style="font-size:12px;margin-top:2px" id="active-provider-label">Provider: {{ d.current_model.provider }}</div>
-  </div>
-  <div class="btnrow" style="margin:0">
-    <button type="button" class="ghost" id="btn-probe-active-model" style="font-size:12.5px;color:#51d39b;border-color:rgba(16,185,129,.35)">🩺 Uji Koneksi</button>
-    <button type="button" class="ghost" id="open-quick-model" style="color:var(--acc2);border-color:rgba(130,143,255,.3)">⚡ Pilih Model Cepat</button>
-  </div>
-</div>
-<div id="probe-active-status" class="kv" style="font-size:12px;margin-top:8px" hidden></div>
-
-<!-- Quick Model Selector Modal/Box -->
-<div id="quick-model-box" hidden class="panelbox">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-    <h3>Pilih Model Cepat (Katalog Live 9Router)</h3>
-    <button type="button" class="ghost" onclick="document.getElementById('quick-model-box').hidden=true" style="padding:4px 8px;font-size:12px">Tutup ✕</button>
-  </div>
-  <p class="kv">Pilih dari preset populer, jelajahi seluruh katalog live dari 9Router Anda, atau ketik manual.</p>
-  
-  <div class="btnrow" style="margin-bottom:14px">
-    <button type="button" class="ghost" onclick="setQuickModel('qd/qmodel_38max')" style="font-size:12px">qd/qmodel_38max</button>
-    <button type="button" class="ghost" onclick="setQuickModel('alicode-intl/qwen3.5-plus')" style="font-size:12px">qwen3.5-plus</button>
-    <button type="button" class="ghost" onclick="setQuickModel('oc/muse-spark-1.2-contributor-free')" style="font-size:12px">muse-spark (free)</button>
-    <button type="button" class="ghost" onclick="setQuickModel('oc/hy3-free')" style="font-size:12px">hy3-free</button>
+    <span id="quick-model-status" class="kv" style="display:block;margin-top:8px"></span>
   </div>
 
-  <!-- Katalog Model Dinamis dari 9Router -->
-  <div style="background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px">
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
-      <select id="catalog-provider-filter" style="padding:6px 10px;font-size:12px;background:#12151a;color:#f7f8f8;border:1px solid var(--line);border-radius:6px">
-        <option value="">Semua Provider</option>
-      </select>
-      <input id="catalog-model-search" placeholder="Cari model (misal: gemini, claude, qwen, deepseek)..." style="flex:1;min-width:180px;padding:6px 10px;font-size:12.5px">
-      <button type="button" class="ghost" id="btn-refresh-catalog" style="padding:5px 10px;font-size:12px">↻ Muat Ulang</button>
+  <!-- Test Chat Model Aktif -->
+  <details class="chat-accordion" open style="margin-top:12px">
+    <summary class="logsum"><b>💬 Test Chat Model Aktif</b> <span id="chat-model-badge" class="kv" style="font-size:12px;font-weight:normal;margin-left:6px">({{ d.current_model.model }})</span></summary>
+    <div class="chat-widget-box">
+      <div class="chat-header">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="kv" style="font-size:12.5px">Mode Uji:</span>
+          <select id="chat-mode-select" style="padding:4px 8px;font-size:12px">
+            <option value="stream">⚡ Streaming Cepat (Model Murni)</option>
+            <option value="agent">🧠 Full Hermes Agent (SOUL + Memory + Tools)</option>
+          </select>
+        </div>
+        <button type="button" class="ghost" id="clear-chat-btn" style="font-size:11.5px;padding:4px 10px">🧹 Bersihkan Sesi Chat</button>
+      </div>
+      <div class="chat-history" id="chat-box">
+        <div class="chat-msg chat-bot">
+          <div class="chat-sender">Asisten AI</div>
+          <div class="chat-bubble">Halo! Saya asisten dari instance ini. Anda bisa menguji apakah model yang dipasang sudah merespon dengan baik di sini.</div>
+        </div>
+      </div>
+      <form id="chat-form" class="chat-input-row" onsubmit="return false">
+        <input id="chat-input" placeholder="Ketik pesan uji coba untuk model..." autocomplete="off" required>
+        <button type="button" id="chat-send-btn">Kirim</button>
+      </form>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <select id="catalog-model-select" style="flex:1;min-width:220px;padding:7px 10px;font-size:12.5px;background:#12151a;color:#f7f8f8;border:1px solid var(--line);border-radius:6px">
-        <option value="">Memuat katalog model 9Router…</option>
-      </select>
-      <button type="button" class="ghost" id="btn-probe-selected" style="padding:6px 12px;font-size:12px">🩺 Uji</button>
-      <button type="button" id="btn-apply-catalog" style="padding:6px 14px;font-size:12.5px">Pasang</button>
-    </div>
-    <div id="catalog-meta" class="kv" style="font-size:11.5px;margin-top:6px"></div>
-  </div>
-
-  <form id="custom-model-form" class="row">
-    <input id="custom-model-input" placeholder="Atau ketik ID Model (misal: qd/qmodel_38max, claude-3-5-sonnet...)" style="flex:1" required>
-    <button>Terapkan Model</button>
-  </form>
-  <span id="quick-model-status" class="kv" style="display:block;margin-top:8px"></span>
-</div>
+  </details>
 </section>
 
-<!-- Telemetri AI & Kesehatan Provider 9Router (Stage 2) -->
+<!-- Status & Pairing Channel Pesan -->
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2 style="margin:0 0 3px">💬 Channel Pesan (Telegram &amp; WhatsApp)</h2>
+      <div class="kv" style="font-size:12.5px">Status diperbarui otomatis dari gateway Hermes tanpa membuka terminal.</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <span id="gateway-status" class="kv" style="font-size:12px"></span>
+      <button type="button" class="ghost" id="restart-gateway" style="font-size:12px;padding:6px 12px">↻ Restart Gateway</button>
+    </div>
+  </div>
+  <div id="channels" class="grid2">Memuat status channel…</div>
+
+  <details style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)" open>
+    <summary class="logsum"><b>🔗 Hubungkan / Pairing Channel Baru</b></summary>
+    <div class="grid2" style="margin-top:14px">
+      <div class="connect-col" style="background:rgba(0,0,0,.22);border:1px solid var(--line);border-radius:10px;padding:14px">
+        <h3>Telegram</h3>
+        <p class="kv" style="font-size:12.5px"><b>Pilih satu cara saja:</b> QR <em>atau</em> token manual. Jangan lakukan keduanya.</p>
+        <div class="btnrow">
+          <button class="ghost" type="button" onclick="begin('telegram')">Hubungkan dengan QR</button>
+          <a id="tg-link" class="svc-link" hidden target="_blank" rel="noopener">Buka Telegram ↗</a>
+        </div>
+        <details>
+          <summary>Gunakan token manual sebagai alternatif</summary>
+          <form method="post" action="{{url_for('telegram_manual',slug=inst.slug)}}" class="stackform">
+            <input type="password" name="token" placeholder="Token BotFather" required>
+            <input name="allowed_user" inputmode="numeric" placeholder="ID Telegram Anda" required>
+            <button class="ghost">Simpan token &amp; restart gateway</button>
+          </form>
+        </details>
+        <div id="telegram-status" class="kv" style="font-size:12px;margin-top:6px"></div>
+      </div>
+
+      <div class="connect-col" style="background:rgba(0,0,0,.22);border:1px solid var(--line);border-radius:10px;padding:14px">
+        <h3>WhatsApp</h3>
+        <p class="kv" style="font-size:12.5px">Pindai QR dari WhatsApp → Perangkat tertaut → Tautkan perangkat.</p>
+        <div class="wa-options-box">
+          <label class="wa-radio-label">
+            <input type="radio" name="wa_mode" value="self-chat" checked onchange="toggleWaAllowedInput()">
+            <span><b>Self-Chat (Pesan ke Diri Sendiri)</b> — chat dengan asisten di nomor WA pribadi Anda sendiri.</span>
+          </label>
+          <label class="wa-radio-label">
+            <input type="radio" name="wa_mode" value="bot" onchange="toggleWaAllowedInput()">
+            <span><b>Mode Bot (Nomor Khusus)</b> — asisten bertindak sebagai bot untuk nomor/orang lain.</span>
+          </label>
+          <div id="wa-allowed-box" class="wa-allowed-box" hidden>
+            <label class="kv" style="font-size:12px">Nomor Kontak yang Diizinkan (opsional, pisahkan koma):</label>
+            <input id="wa-allowed-input" placeholder="Contoh: 628123456789, 628987654321" style="width:100%;margin-top:4px">
+            <span class="kv" style="font-size:11.5px">Kosongkan jika hanya ingin mengizinkan nomor yang melakukan scan QR.</span>
+          </div>
+        </div>
+        <div class="btnrow" style="margin-top:12px"><button class="ghost" type="button" onclick="begin('whatsapp')">Pindai QR WhatsApp</button></div>
+        <div id="whatsapp-status" class="kv" style="font-size:12px;margin-top:6px"></div>
+      </div>
+    </div>
+    <img id="connect-qr" hidden alt="Kode QR untuk menghubungkan pesan">
+    <p class="kv" style="font-size:12px;margin-top:10px">QR berlaku maksimal 10 menit dan hanya ditampilkan pada sesi ini.</p>
+  </details>
+</section>
+
+<!-- Telemetri AI & Kesehatan Provider 9Router -->
 <details class="card" id="telemetry-card">
   <summary class="logsum"><b>📈 Statistik Pemakaian AI &amp; Provider 9Router</b> <span id="telemetry-summary-badge" class="kv" style="font-size:12px;font-weight:normal;margin-left:8px">(Klik untuk lihat metrik)</span></summary>
   <div id="telemetry-body" style="margin-top:14px">
@@ -112,60 +272,12 @@
   </div>
 </details>
 
-<section class="card"><h2>Channel pesan</h2><p class="kv">Status diperbarui dari gateway Hermes. Anda tidak perlu membuka terminal.</p><div id="channels" class="grid2">Memuat status channel…</div><div class="btnrow"><button type="button" class="ghost" id="restart-gateway">Restart gateway</button><span id="gateway-status" class="kv"></span></div></section>
-<section class="card"><h2>Hubungkan channel</h2><div class="grid2"><div class="connect-col"><h3>Telegram</h3><p class="kv"><b>Pilih satu cara saja:</b> QR <em>atau</em> token manual. Jangan lakukan keduanya.</p><div class="btnrow"><button class="ghost" type="button" onclick="begin('telegram')">Hubungkan dengan QR</button><a id="tg-link" class="svc-link" hidden target="_blank" rel="noopener">Buka Telegram ↗</a></div><details><summary>Gunakan token manual sebagai alternatif</summary><form method="post" action="{{url_for('telegram_manual',slug=inst.slug)}}" class="stackform"><input type="password" name="token" placeholder="Token BotFather" required><input name="allowed_user" inputmode="numeric" placeholder="ID Telegram Anda" required><button class="ghost">Simpan token &amp; restart gateway</button></form></details><div id="telegram-status" class="kv"></div></div><div class="connect-col"><h3>WhatsApp</h3>
-<p class="kv">Pindai QR dari WhatsApp → Perangkat tertaut → Tautkan perangkat.</p>
-<div class="wa-options-box">
-  <label class="wa-radio-label">
-    <input type="radio" name="wa_mode" value="self-chat" checked onchange="toggleWaAllowedInput()">
-    <span><b>Self-Chat (Pesan ke Diri Sendiri)</b> — chat dengan asisten di nomor WA pribadi Anda sendiri.</span>
-  </label>
-  <label class="wa-radio-label">
-    <input type="radio" name="wa_mode" value="bot" onchange="toggleWaAllowedInput()">
-    <span><b>Mode Bot (Nomor Khusus)</b> — asisten bertindak sebagai bot untuk nomor/orang lain.</span>
-  </label>
-  <div id="wa-allowed-box" class="wa-allowed-box" hidden>
-    <label class="kv" style="font-size:12px">Nomor Kontak yang Diizinkan (opsional, pisahkan koma):</label>
-    <input id="wa-allowed-input" placeholder="Contoh: 628123456789, 628987654321" style="width:100%;margin-top:4px">
-    <span class="kv" style="font-size:11.5px">Kosongkan jika hanya ingin mengizinkan nomor yang melakukan scan QR.</span>
-  </div>
-</div>
-<div class="btnrow" style="margin-top:12px"><button class="ghost" type="button" onclick="begin('whatsapp')">Pindai QR WhatsApp</button></div><div id="whatsapp-status" class="kv"></div></div></div><img id="connect-qr" hidden alt="Kode QR untuk menghubungkan pesan"><p class="kv">QR berlaku maksimal 10 menit dan hanya ditampilkan pada sesi ini.</p></section>
-
-<!-- Widget Chat Uji Coba (Accordion) -->
-<details class="card chat-accordion" open>
-  <summary class="logsum"><b>💬 Test Chat Model Aktif</b> <span id="chat-model-badge" class="kv" style="font-size:12.5px;font-weight:normal;margin-left:8px">({{ d.current_model.model }})</span></summary>
-  <div class="chat-widget-box" style="margin-top:14px">
-    <div class="chat-header" style="flex-wrap:wrap;gap:8px">
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-        <span class="kv" style="font-size:12.5px">Mode Uji:</span>
-        <select id="chat-mode-select" style="padding:4px 8px;font-size:12px;background:#12151a;color:#f7f8f8;border:1px solid var(--line);border-radius:6px">
-          <option value="stream">⚡ Streaming Cepat (Model Murni)</option>
-          <option value="agent">🧠 Full Hermes Agent (SOUL + Memory + Tools)</option>
-        </select>
-      </div>
-      <button type="button" class="ghost" id="clear-chat-btn" style="font-size:11.5px;padding:4px 10px">🧹 Bersihkan Sesi Chat</button>
-    </div>
-    <div class="chat-history" id="chat-box">
-      <div class="chat-msg chat-bot">
-        <div class="chat-sender">Asisten AI</div>
-        <div class="chat-bubble">Halo! Saya asisten dari instance ini. Anda bisa menguji apakah model yang Anda pasang sudah dapat merespon dengan baik melalui kotak chat ini. Riwayat percakapan akan diingat selama sesi ini aktif.</div>
-      </div>
-    </div>
-    <form id="chat-form" class="chat-input-row" onsubmit="return false">
-      <input id="chat-input" placeholder="Ketik pesan uji coba untuk model..." autocomplete="off" required>
-      <button type="button" id="chat-send-btn">Kirim</button>
-    </form>
-
-  </div>
-</details>
-
-<!-- Live Logs Viewer dengan Auto-Refresh & Selector -->
+<!-- Live Logs Viewer -->
 <details class="card" id="logs-card">
   <summary class="logsum"><b>📋 Live Log Layanan</b> <span class="kv" style="font-size:12.5px">(Hermes &amp; 9Router)</span></summary>
   <div style="margin-top:14px">
     <div class="btnrow" style="justify-content:space-between;margin:0 0 10px">
-      <div style="display:flex;gap:10px;align-items:center">
+      <div style="display:flex;gap:12px;align-items:center">
         <label class="kv" style="font-size:13px;cursor:pointer"><input type="radio" name="log_target" value="hermes" checked onchange="switchLogTarget('hermes')"> Hermes Gateway</label>
         <label class="kv" style="font-size:13px;cursor:pointer"><input type="radio" name="log_target" value="9router" onchange="switchLogTarget('9router')"> 9Router</label>
       </div>
@@ -176,8 +288,32 @@
     <pre id="live-logs" class="mono">{{d.logs_hermes}}</pre>
   </div>
 </details>
+
 <script>
 const csrf=document.querySelector('[name="csrf-token"]').content,slug='{{inst.slug}}';
+const STORAGE_LIMIT_STR = '{{ inst.storage_limit }}';
+
+function parseLimitBytes(str){
+  const m = String(str || '').trim().match(/^(\d+(?:\.\d+)?)\s*([gmk])?b?$/i);
+  if(!m) return 0;
+  const n = parseFloat(m[1]);
+  const u = (m[2] || 'g').toLowerCase();
+  if(u === 'g') return n * 1073741824;
+  if(u === 'm') return n * 1048576;
+  if(u === 'k') return n * 1024;
+  return n;
+}
+function updateDiskBar(diskBytes){
+  const bar = document.getElementById('d-disk-bar');
+  if(!bar) return;
+  const maxBytes = parseLimitBytes(STORAGE_LIMIT_STR);
+  if(!maxBytes) return;
+  const pct = Math.min(100, Math.round((diskBytes / maxBytes) * 100));
+  bar.style.width = pct + '%';
+  bar.className = 'pbar-fill ' + (pct >= 90 ? 'err' : (pct >= 75 ? 'warn' : 'ok'));
+}
+updateDiskBar({{ d.disk or 0 }});
+
 async function api(path,opt={}){
   opt.headers={...(opt.headers||{}),'X-CSRFToken':csrf};
   let r=await fetch(path,opt);
@@ -192,7 +328,21 @@ async function api(path,opt={}){
   if(!r.ok) throw Error(x.error||x.message||`Permintaan gagal (${r.status})`);
   return x;
 }
-async function loadChannels(){let box=document.getElementById('channels');try{let x=await api(`/i/${slug}/channels`),p=x.platforms.filter(x=>['telegram','whatsapp'].includes(x.id));box.innerHTML=p.map(c=>{let st=c.state==='connected'?'run':c.enabled?'part':'stop';return `<div class="channel"><div class="ch-head"><b>${c.name||c.id}</b><span class="badge b-${st}">${c.state||'unknown'}</span></div><p class="kv">${c.enabled?'Aktif':'Nonaktif'} · ${c.configured?'sudah terhubung':'belum terhubung'}${c.error_message?' · '+c.error_message:''}</p><div class="row"><button class="ghost" onclick="toggleChannel('${c.id}',${!c.enabled})">${c.enabled?'Nonaktifkan':'Aktifkan'}</button></div></div>`}).join('')}catch(e){box.textContent=e.message}}
+
+async function loadChannels(){
+  let box=document.getElementById('channels');
+  try{
+    let x=await api(`/i/${slug}/channels`);
+    let p=x.platforms.filter(x=>['telegram','whatsapp'].includes(x.id));
+    box.innerHTML=p.map(c=>{
+      let st=c.state==='connected'?'run':c.enabled?'part':'stop';
+      return `<div class="channel"><div class="ch-head"><b>${escapeHtml(c.name||c.id)}</b><span class="badge b-${st}">${escapeHtml(c.state||'unknown')}</span></div><p class="kv" style="font-size:12.5px;margin:4px 0">${c.enabled?'Aktif':'Nonaktif'} · ${c.configured?'sudah terhubung':'belum terhubung'}${c.error_message?' · '+escapeHtml(c.error_message):''}</p><div class="row"><button class="ghost" style="padding:6px 12px;font-size:12.5px" onclick="toggleChannel('${c.id}',${!c.enabled})">${c.enabled?'Nonaktifkan':'Aktifkan'}</button></div></div>`;
+    }).join('');
+  }catch(e){
+    box.textContent=e.message;
+  }
+}
+
 async function toggleChannel(kind,enabled){
   try{
     document.getElementById('gateway-status').textContent=`Mengubah status ${kind}...`;
@@ -201,49 +351,32 @@ async function toggleChannel(kind,enabled){
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({enabled})
     });
+    showToast(`${kind} ${enabled?'diaktifkan':'dinonaktifkan'}`);
     document.getElementById('gateway-status').textContent=`${kind} ${enabled?'diaktifkan':'dinonaktifkan'}; gateway dimuat ulang…`;
     await api(`/i/${slug}/gateway/restart`,{method:'POST'});
     loadChannels();
     setTimeout(loadChannels, 3000);
     setTimeout(loadChannels, 8000);
   }catch(e){
-    alert(e.message);
+    showToast(e.message, 'err');
   }
 }
+
 document.getElementById('restart-gateway').onclick=async()=>{
   let s=document.getElementById('gateway-status');
   s.textContent='Memuat ulang gateway…';
   try{
-    let r=await api(`/i/${slug}/gateway/restart`,{method:'POST'});
-    s.textContent='Gateway dimuat ulang (proses restart dikirim).';
+    await api(`/i/${slug}/gateway/restart`,{method:'POST'});
+    s.textContent='Gateway dimuat ulang.';
+    showToast('Gateway berhasil direstart');
     loadChannels();
     setTimeout(loadChannels, 3000);
     setTimeout(loadChannels, 8000);
   }catch(e){
     s.textContent=e.message;
+    showToast(e.message, 'err');
   }
 };
-
-let setupId='',setupPoll,sp=document.getElementById('setup-panel'),so=document.getElementById('setup-output');
-async function pollSetup(){
-  if(!setupId) return;
-  try {
-    let x=await api(`/i/${slug}/model/setup/${setupId}`);
-    if(x.output){
-      so.textContent+=x.output;
-      so.scrollTop=so.scrollHeight;
-    }
-    if(x.done){
-      clearInterval(setupPoll);
-      setupId='';
-      sp.hidden=true;
-      document.getElementById('model-status').textContent='Setup selesai.';
-      if(typeof refreshLiveState==='function') refreshLiveState();
-    }
-  } catch(e){
-    clearInterval(setupPoll);
-  }
-}
 
 let currentLogTarget='hermes';
 let latestLogs={
@@ -264,46 +397,43 @@ async function refreshLiveState(){
     let logsCard=document.getElementById('logs-card');
     let wantLogs=(autoChk && autoChk.checked && logsCard && logsCard.open) ? '1' : '0';
     let s=await api(`/i/${slug}/links?logs=${wantLogs}`);
-    
-    // 1. Update status badge
+
     let badge=document.getElementById('inst-status-badge');
     if(badge){
       badge.className=`badge b-${s.status==='running'?'run':(s.status==='stopped'?'stop':(s.status==='error'?'err':'part'))}`;
       badge.textContent=s.status;
     }
-    
-    // 2. Update model aktif & provider label
+
     let modelLabel=document.getElementById('active-model-label');
     let provLabel=document.getElementById('active-provider-label');
     let chatModelBadge=document.getElementById('chat-model-badge');
     if(modelLabel && s.model) modelLabel.textContent=s.model;
     if(provLabel && s.provider) provLabel.textContent=`Provider: ${s.provider}`;
     if(chatModelBadge && s.model) chatModelBadge.textContent=`(${s.model})`;
-    
-    // 3. Update link Hermes & 9Router hanya jika container UP dan URL siap
+
     let hBox=document.getElementById('hermes-link');
     if(hBox){
       if(!s.hermes_up){
-        hBox.innerHTML='<span class="kv">Hermes sedang berhenti. Klik Start untuk menjalankan.</span>';
+        hBox.innerHTML='<span class="kv" style="font-size:13px">Hermes sedang berhenti. Klik Start untuk menjalankan.</span>';
       } else if(s.hermes_url){
-        hBox.innerHTML=`<a class="svc-link" href="${s.hermes_url}" target="_blank" rel="noopener">Buka Hermes ↗</a>`;
+        hBox.innerHTML=`<a class="svc-link" href="${escapeHtml(s.hermes_url)}" target="_blank" rel="noopener">Buka Hermes Web UI ↗</a><button type="button" class="copy-btn" onclick="copyText('${escapeHtml(s.hermes_url)}', this)">Salin URL</button>`;
       } else {
-        hBox.innerHTML='<span class="kv">Menyiapkan alamat Hermes (tunnel sedang menghubungkan)…</span>';
+        hBox.innerHTML='<span class="kv" style="font-size:13px">Menyiapkan alamat Hermes…</span>';
       }
     }
-    
+
     let rBox=document.getElementById('router-link');
     if(rBox){
       if(!s.router_up){
-        rBox.innerHTML='<span class="kv">9Router sedang berhenti. Klik Start untuk menjalankan.</span>';
+        rBox.innerHTML='<span class="kv" style="font-size:13px">9Router sedang berhenti. Klik Start untuk menjalankan.</span>';
       } else if(s.router_url){
-        rBox.innerHTML=`<a class="svc-link" href="${s.router_url}/dashboard" target="_blank" rel="noopener">Buka 9Router ↗</a>`;
+        let rFull=s.router_url+'/dashboard';
+        rBox.innerHTML=`<a class="svc-link" href="${escapeHtml(rFull)}" target="_blank" rel="noopener">Buka 9Router Dashboard ↗</a><button type="button" class="copy-btn" onclick="copyText('${escapeHtml(rFull)}', this)">Salin URL</button>`;
       } else {
-        rBox.innerHTML='<span class="kv">Menyiapkan alamat 9Router (tunnel sedang menghubungkan)…</span>';
+        rBox.innerHTML='<span class="kv" style="font-size:13px">Menyiapkan alamat 9Router…</span>';
       }
     }
-    
-    // 4. Update kapasitas CPU & RAM real-time
+
     let hCpu=document.getElementById('h-cpu'), hMem=document.getElementById('h-mem');
     let rCpu=document.getElementById('r-cpu'), rMem=document.getElementById('r-mem');
     let dDisk=document.getElementById('d-disk');
@@ -311,9 +441,11 @@ async function refreshLiveState(){
     if(hMem && s.stats_hermes) hMem.textContent=s.stats_hermes.mem || '—';
     if(rCpu && s.stats_router) rCpu.textContent=s.stats_router.cpu || '—';
     if(rMem && s.stats_router) rMem.textContent=s.stats_router.mem || '—';
-    if(dDisk && s.disk!==undefined) dDisk.textContent=`${(s.disk/1048576).toFixed(1)} MB / {{inst.storage_limit}}`;
-    
-    // 5. Update Live Logs jika auto-refresh aktif
+    if(dDisk && s.disk!==undefined){
+      dDisk.textContent=`${(s.disk/1048576).toFixed(1)} MB / {{inst.storage_limit}}`;
+      updateDiskBar(s.disk);
+    }
+
     if(s.logs_hermes) latestLogs['hermes']=s.logs_hermes;
     if(s.logs_router) latestLogs['9router']=s.logs_router;
     if(wantLogs==='1'){
@@ -321,10 +453,7 @@ async function refreshLiveState(){
       if(logEl) logEl.textContent=latestLogs[currentLogTarget]||'(Tidak ada log)';
     }
 
-    // 6. Update status channel pesan secara berkala
-    if(typeof loadChannels === 'function') {
-      loadChannels();
-    }
+    if(typeof loadChannels === 'function') loadChannels();
   } catch(e){}
 }
 
@@ -353,9 +482,11 @@ async function probeModel(modelName, targetEl){
     });
     targetEl.style.color='var(--ok)';
     targetEl.textContent=`✓ Model ${r.model} sehat & merespons (${r.latency_ms} ms)`;
+    showToast(`Model sehat (${r.latency_ms} ms)`);
   }catch(err){
     targetEl.style.color='var(--err)';
     targetEl.textContent=`✗ Probe gagal: ${err.message}`;
+    showToast(`Probe gagal: ${err.message}`, 'err');
   }
 }
 if(probeActiveBtn){
@@ -425,7 +556,6 @@ document.getElementById('btn-probe-selected')?.addEventListener('click', ()=>{
 const telemetryCard=document.getElementById('telemetry-card');
 const telemetryBody=document.getElementById('telemetry-body');
 const telemetryBadge=document.getElementById('telemetry-summary-badge');
-let telemetryLoaded=false;
 async function loadTelemetry(){
   if(!telemetryBody) return;
   try{
@@ -463,7 +593,6 @@ async function loadTelemetry(){
       <div style="margin-bottom:10px"><span class="kv" style="font-size:12px">Kesehatan Provider 9Router:</span><div style="margin-top:4px">${provHtml}</div></div>
       <div><span class="kv" style="font-size:12px">Model Paling Sering Dipakai:</span><div style="margin-top:4px">${topHtml}</div></div>
     `;
-    telemetryLoaded=true;
   }catch(e){
     telemetryBody.textContent='Gagal memuat statistik: '+e.message;
   }
@@ -500,10 +629,12 @@ async function setQuickModel(modelName){
     });
     let syncInfo=r.sessions_synced ? ` (${r.sessions_synced} sesi aktif disinkronkan)` : '';
     if(quickModelStatus){ quickModelStatus.style.color='var(--ok)'; quickModelStatus.textContent=`✓ Berhasil memasang model ${modelName}${syncInfo}!`; }
+    showToast(`Model aktif diganti ke ${modelName}`);
     refreshLiveState();
-    setTimeout(()=>{ if(quickModelBox) quickModelBox.hidden=true; if(quickModelStatus) quickModelStatus.textContent=''; }, 1500);
+    setTimeout(()=>{ if(quickModelBox) quickModelBox.hidden=true; if(quickModelStatus) quickModelStatus.textContent=''; }, 1400);
   } catch(e) {
     if(quickModelStatus){ quickModelStatus.style.color='var(--err)'; quickModelStatus.textContent=`Gagal: ${e.message}`; }
+    showToast(e.message, 'err');
   }
 }
 
@@ -525,14 +656,14 @@ let pairing='',poller;
 async function begin(kind){
   let out=document.getElementById(kind+'-status');
   out.textContent='Menyiapkan QR…';
-  
+
   let payload={};
   if(kind==='whatsapp'){
     let mode=document.querySelector('input[name="wa_mode"]:checked')?.value || 'self-chat';
     let allowed=document.getElementById('wa-allowed-input')?.value || '';
     payload={mode, allowed_users: allowed};
   }
-  
+
   try{
     let x=await api(`/i/${slug}/${kind}/onboarding`,{
       method:'POST',
@@ -547,7 +678,6 @@ async function begin(kind){
     out.textContent=e.message;
   }
 }
-
 
 function show(kind,x){
   if(x.qr){
@@ -574,6 +704,7 @@ async function poll(kind){
       let tgL=document.getElementById('tg-link');
       if(tgL) tgL.hidden=true;
       document.getElementById(kind+'-status').textContent=x.restart_started===false?'Tersimpan, tetapi gateway gagal restart. Tekan Restart gateway.':'Tersambung dan gateway sedang dimuat ulang.';
+      showToast(`${kind} tersambung!`);
       loadChannels();
       setTimeout(loadChannels, 4000);
       setTimeout(loadChannels, 10000);
@@ -587,11 +718,12 @@ async function poll(kind){
   }
 }
 
-// Kredensial tetap tersembunyi dalam akordion. Saat dibuka pertama kali, ambil data melalui API aman.
+// Kredensial akordion
 let serviceCreds=document.querySelector('details.service-creds');
 if(serviceCreds){
   async function loadInstanceCredentials(force=false){
     let p=document.getElementById('creds');
+    let copyBtn=document.getElementById('copy-creds-btn');
     if(!p) return;
     if(!serviceCreds.open) return;
     if(!force && p.dataset.loaded==='1') return;
@@ -600,18 +732,17 @@ if(serviceCreds){
       let x=await api(`/i/${slug}/credentials`,{method:'POST'});
       p.textContent=`Hermes: ${x.hermes_username} / ${x.hermes_password}\n9Router admin: ${x.router_password}`;
       p.dataset.loaded='1';
+      if(copyBtn) copyBtn.hidden=false;
     }catch(err){
       p.dataset.loaded='';
       p.textContent=`Gagal memuat kredensial: ${err.message}`;
     }
   }
   serviceCreds.addEventListener('toggle', () => loadInstanceCredentials(false));
-  if(serviceCreds.open){
-    loadInstanceCredentials(false);
-  }
+  if(serviceCreds.open) loadInstanceCredentials(false);
 }
 
-// Version check handler untuk user dashboard (otomatis cek ringan saat load)
+// Version check handler otomatis saat load
 const checkVerBtn = document.getElementById('btn-check-version');
 const updateForm = document.getElementById('form-user-update');
 const verResult = document.getElementById('version-check-result');
@@ -673,6 +804,7 @@ if(checkVerBtn){
   checkVerBtn.onclick = () => runVersionCheck(false);
   runVersionCheck(true);
 }
+
 const chatBox=document.getElementById('chat-box'),chatForm=document.getElementById('chat-form'),chatInput=document.getElementById('chat-input'),chatBtn=document.getElementById('chat-send-btn');
 const clearChatBtn=document.getElementById('clear-chat-btn');
 let chatHistory=[];
@@ -690,7 +822,6 @@ if(clearChatBtn){
   };
 }
 
-
 async function sendChatMessage(){
   let msg=(chatInput.value||'').trim();
   if(!msg)return;
@@ -698,17 +829,14 @@ async function sendChatMessage(){
   chatInput.value='';
   chatInput.disabled=true;
   chatBtn.disabled=true;
-  
-  // Tambahkan user message ke history lokal
+
   chatHistory.push({role:'user',content:msg});
-  
-  // User bubble
+
   let uDiv=document.createElement('div');
   uDiv.className='chat-msg chat-user';
   uDiv.innerHTML=`<div class="chat-sender">Anda</div><div class="chat-bubble">${escapeHtml(msg)}</div>`;
   chatBox.appendChild(uDiv);
-  
-  // Bot loading bubble
+
   let bDiv=document.createElement('div');
   bDiv.className='chat-msg chat-bot';
   let senderLabel=mode==='agent'?'Hermes Agent (Full Sandbox)':'Asisten AI';
@@ -716,7 +844,7 @@ async function sendChatMessage(){
   chatBox.appendChild(bDiv);
   chatBox.scrollTop=chatBox.scrollHeight;
   let bubble=bDiv.querySelector('.chat-bubble');
-  
+
   try{
     if(mode==='stream'){
       let resp=await fetch(`/i/${slug}/model/chat/stream`,{
@@ -781,52 +909,26 @@ async function sendChatMessage(){
   }
 }
 
-if(chatBtn){
-  chatBtn.onclick=sendChatMessage;
-}
-
-if(chatInput){
-  chatInput.onkeydown=e=>{
-    if(e.key==='Enter'){
-      e.preventDefault();
-      sendChatMessage();
-    }
-  };
-}
-
-if(chatForm){
-  chatForm.onsubmit=e=>{
-    e.preventDefault();
-    sendChatMessage();
-    return false;
-  };
-}
-
+if(chatBtn) chatBtn.onclick=sendChatMessage;
+if(chatInput) chatInput.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); sendChatMessage(); } };
+if(chatForm) chatForm.onsubmit=e=>{ e.preventDefault(); sendChatMessage(); return false; };
 
 function renderMarkdown(src){
   if(!src) return '';
   let str = String(src);
-  
-  // 1. Code blocks: ```lang ... ```
   let codeBlocks = [];
   str = str.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function(_, lang, code){
     let idx = codeBlocks.length;
     codeBlocks.push(`<pre><code class="language-${escapeHtml(lang)}">${escapeHtml(code.trim())}</code></pre>`);
     return `\x1A_CODE_${idx}_\x1A`;
   });
-  
-  // 2. Inline code: `code`
   let inlineCodes = [];
   str = str.replace(/`([^`\n]+)`/g, function(_, code){
     let idx = inlineCodes.length;
     inlineCodes.push(`<code>${escapeHtml(code)}</code>`);
     return `\x1A_INLINE_${idx}_\x1A`;
   });
-  
-  // 3. Escape HTML pada teks biasa
   str = escapeHtml(str);
-  
-  // 4. Markdown Tables: | col1 | col2 |
   str = str.replace(/((?:^|\n)\|.+?(?=\n\n|$))/gs, function(match){
     let lines = match.trim().split('\n');
     if(lines.length < 2) return match;
@@ -835,67 +937,40 @@ function renderMarkdown(src){
     for(let i=0; i<lines.length; i++){
       let line = lines[i].trim();
       if(!line.startsWith('|') || !line.endsWith('|')) continue;
-      // Lewati baris separator (|---|---|)
-      if(/^\|(?:\s*:?-+:?\s*\|)+$/.test(line)){
-        isHeader = false;
-        continue;
-      }
+      if(/^\|(?:\s*:?-+:?\s*\|)+$/.test(line)){ isHeader = false; continue; }
       let cells = line.split('|').slice(1, -1);
       html += '<tr>';
       let tag = isHeader ? 'th' : 'td';
-      cells.forEach(c => {
-        html += `<${tag}>${c.trim()}</${tag}>`;
-      });
+      cells.forEach(c => { html += `<${tag}>${c.trim()}</${tag}>`; });
       html += '</tr>';
-      if(isHeader && i === 0 && lines.length > 1 && /^\|(?:\s*:?-+:?\s*\|)+$/.test(lines[1].trim())){
-        // header selesai
-      }
     }
     html += '</table>';
     return '\n' + html + '\n';
   });
-  
-  // 5. Headings: ### Title
   str = str.replace(/^### (.*$)/gim, '<h4>$1</h4>');
   str = str.replace(/^## (.*$)/gim, '<h3>$1</h3>');
   str = str.replace(/^# (.*$)/gim, '<h2>$1</h2>');
-  
-  // 6. Bold & Italic: **bold**, *italic*, ***both***
   str = str.replace(/\*\*\*(.*?)\*\*\*/g, '<b><i>$1</i></b>');
   str = str.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
   str = str.replace(/\*(.*?)\*/g, '<i>$1</i>');
   str = str.replace(/___(.*?)___/g, '<b><i>$1</i></b>');
   str = str.replace(/__(.*?)__/g, '<b>$1</b>');
   str = str.replace(/_(.*?)_/g, '<i>$1</i>');
-  
-  // 7. Blockquotes: > quote
   str = str.replace(/^\&gt;\s?(.*$)/gim, '<blockquote>$1</blockquote>');
-  
-  // 8. Unordered Lists: - item atau * item
   str = str.replace(/((?:^|\n)[ \t]*[-*]\s+.+)+/g, function(match){
     let items = match.trim().split('\n');
     let listHtml = '<ul>';
-    items.forEach(it => {
-      let content = it.replace(/^[ \t]*[-*]\s+/, '');
-      listHtml += `<li>${content}</li>`;
-    });
+    items.forEach(it => { listHtml += `<li>${it.replace(/^[ \t]*[-*]\s+/, '')}</li>`; });
     listHtml += '</ul>';
     return '\n' + listHtml + '\n';
   });
-  
-  // 9. Ordered Lists: 1. item
   str = str.replace(/((?:^|\n)[ \t]*\d+\.\s+.+)+/g, function(match){
     let items = match.trim().split('\n');
     let listHtml = '<ol>';
-    items.forEach(it => {
-      let content = it.replace(/^[ \t]*\d+\.\s+/, '');
-      listHtml += `<li>${content}</li>`;
-    });
+    items.forEach(it => { listHtml += `<li>${it.replace(/^[ \t]*\d+\.\s+/, '')}</li>`; });
     listHtml += '</ol>';
     return '\n' + listHtml + '\n';
   });
-  
-  // 10. Line breaks (ganti double newline menjadi paragraph atau <br>)
   str = str.split(/\n{2,}/).map(p => {
     let trimmed = p.trim();
     if(!trimmed) return '';
@@ -904,15 +979,11 @@ function renderMarkdown(src){
     }
     return `<p>${trimmed.replace(/\n/g, '<br>')}</p>`;
   }).join('');
-  
-  // 11. Kembalikan placeholder inline code & code blocks
   str = str.replace(/\x1A_INLINE_(\d+)_\x1A/g, (_, idx) => inlineCodes[idx] || '');
   str = str.replace(/\x1A_CODE_(\d+)_\x1A/g, (_, idx) => codeBlocks[idx] || '');
-  
   return str;
 }
 
 function escapeHtml(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
-
-
-</script>{% endblock %}
+</script>
+{% endblock %}

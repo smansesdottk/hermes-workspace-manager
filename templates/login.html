@@ -8,19 +8,21 @@
     <form method="post">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label class="fld">Username
-        <input name="username" autocomplete="username" required autofocus placeholder="admin">
+        <input name="username" autocomplete="username" required autofocus placeholder="Masukkan username">
       </label>
       <label class="fld">Password
         <input name="password" type="password" autocomplete="current-password" required placeholder="••••••••">
       </label>
       <button style="width:100%">Masuk</button>
     </form>
-    <div style="margin-top:16px;padding:10px 12px;background:rgba(255,255,255,0.03);border:1px dashed var(--bdr);border-radius:6px;font-size:11.5px;color:var(--muted);text-align:left;line-height:1.5">
+    <div style="margin-top:16px;padding:10px 12px;background:rgba(255,255,255,0.03);border:1px dashed var(--line2);border-radius:8px;font-size:11.5px;color:var(--dim);text-align:left;line-height:1.5">
       💡 <b>Instalasi Baru?</b><br>
       Gunakan akun bawaan: Username <code>admin</code> · Password <code>admin123</code><br>
-      <span style="opacity:0.8">(Dapat diganti kapan saja setelah login)</span>
+      <span style="opacity:0.85">(Dapat diganti kapan saja setelah login)</span>
+    </div>
+    <div style="margin-top:14px;text-align:center">
+      <a href="{{ url_for('home') }}" class="kv" style="font-size:12.5px">← Kembali ke Beranda</a>
     </div>
   </div>
 </div>
-
 {% endblock %}

@@ -1,11 +1,25 @@
 {% extends "base.html" %}
 {% block body %}
-<div class="hero"><div><h1>{{ inst.slug }}</h1><p class="sub">Kelola Hermes, model, dan channel pesan dari satu halaman.</p></div><span id="inst-status-badge" class="badge b-{{'run' if inst.status=='running' else 'stop'}}">{{ inst.status }}</span></div>
+<div class="breadcrumb">
+  <a href="{{ url_for('dashboard') }}">← Semua Workspace</a>
+  <span class="sep">/</span>
+  <a href="{{ url_for('instance_page', slug=inst.slug) }}">{{ inst.slug }}</a>
+  <span class="sep">/</span>
+  <span style="color:var(--tx);font-weight:600">Menu Setting</span>
+</div>
 
-<!-- Peringatan Masa Aktif di Tab Setting (Jika Mendekati Habis <= 3 Hari) -->
+<div class="hero">
+  <div>
+    <h1>{{ inst.slug }}</h1>
+    <p class="sub">Atur persona, long-term memory, skills, dokumen workspace, dan cadangan snapshot.</p>
+  </div>
+  <span id="inst-status-badge" class="badge b-{{'run' if inst.status=='running' else 'stop'}}">{{ inst.status }}</span>
+</div>
+
+<!-- Peringatan Masa Aktif -->
 {% if d.expiry and d.expiry.warning and not d.expiry.is_expired %}
 <div class="flash" style="background:rgba(245,191,88,.12);border-color:rgba(245,191,88,.35);color:#ffd98a;margin-bottom:16px">
-  ⚠️ <b>Pemberitahuan Masa Aktif:</b> Masa berlangganan instance ini akan berakhir dalam <b>{{ d.expiry.label }}</b>. Harap hubungi admin untuk perpanjangan.
+  <span>⚠️ <b>Pemberitahuan Masa Aktif:</b> Masa berlangganan instance ini akan berakhir dalam <b>{{ d.expiry.label }}</b>. Harap hubungi admin untuk perpanjangan.</span>
 </div>
 {% endif %}
 
@@ -19,9 +33,9 @@
 
 <div class="grid2">
   <!-- Persona & System Prompt + Preset 1-Klik -->
-  <section class="card">
+  <section class="card" style="margin:0">
     <h2>🧠 Persona &amp; Instruksi Khusus</h2>
-    <p class="kv">Tentukan kepribadian, instruksi peran, atau gaya bahasa asisten Anda (tersimpan di <code>SOUL.md</code>).</p>
+    <p class="kv" style="font-size:13px">Tentukan kepribadian, instruksi peran, atau gaya bahasa asisten Anda (tersimpan di <code>SOUL.md</code>).</p>
     {% if soul_presets %}
     <div style="margin-top:10px">
       <div class="kv" style="font-size:11.5px;margin-bottom:6px">✨ Preset Template Siap Pakai (1-Klik):</div>
@@ -34,16 +48,16 @@
     {% endif %}
     <form method="post" action="{{url_for('instance_update_soul',slug=inst.slug)}}" style="margin-top:12px">
       <textarea id="soul-textarea" name="soul" rows="8" placeholder="Contoh: Anda adalah asisten AI profesional yang ramah. Jawab selalu dalam bahasa Indonesia yang ringkas dan jelas." style="width:100%;font:inherit;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:12px;color:var(--tx);resize:vertical">{{ d.soul }}</textarea>
-      <div class="btnrow" style="margin-top:10px">
+      <div class="btnrow" style="margin-top:10px;margin-bottom:0">
         <button>Simpan Persona</button>
       </div>
     </form>
   </section>
 
   <!-- Long-Term Memory Editor -->
-  <section class="card">
+  <section class="card" style="margin:0">
     <h2>💾 Long-Term Memory (MEMORY.md &amp; USER.md)</h2>
-    <p class="kv">Fakta jangka panjang yang selalu diingat asisten lintas percakapan di <code>/opt/data/memories/</code>.</p>
+    <p class="kv" style="font-size:13px">Fakta jangka panjang yang selalu diingat asisten lintas percakapan di <code>/opt/data/memories/</code>.</p>
     <div class="btnrow" style="margin-top:10px;margin-bottom:8px">
       <button type="button" class="ghost mem-tab-btn" data-file="MEMORY.md" style="font-size:12px;padding:4px 10px;border-color:var(--acc2);color:var(--acc2)">MEMORY.md</button>
       <button type="button" class="ghost mem-tab-btn" data-file="USER.md" style="font-size:12px;padding:4px 10px">USER.md</button>
@@ -51,7 +65,7 @@
     <form method="post" action="{{ url_for('instance_update_memory', slug=inst.slug) }}">
       <input type="hidden" name="filename" id="mem-filename-input" value="MEMORY.md">
       <textarea name="content" id="mem-content-textarea" rows="8" placeholder="Catatan memory jangka panjang..." style="width:100%;font:12.5px/1.5 'JetBrains Mono',monospace;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:12px;color:var(--tx);resize:vertical">{{ memories['MEMORY.md'] if memories else '' }}</textarea>
-      <div class="btnrow" style="margin-top:10px">
+      <div class="btnrow" style="margin-top:10px;margin-bottom:0">
         <button>Simpan Memory</button>
       </div>
     </form>
@@ -136,13 +150,13 @@
   </div>
 </details>
 
-<!-- Snapshot & Rollback Otomatis (Stage 3) -->
+<!-- Snapshot & Rollback Otomatis -->
 <details class="card" style="margin-top:16px">
   <summary class="logsum"><b>🛡️ Snapshot &amp; Rollback Otomatis</b> <span class="kv" style="font-size:12px;font-weight:normal;margin-left:6px">({{ snapshots|length if snapshots else 0 }} snapshot tersimpan · maks 3 terbaru)</span></summary>
   <div style="margin-top:14px">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
       <p class="kv" style="margin:0;font-size:12.5px">Sistem otomatis membuat snapshot sebelum Update/Restore. Anda juga dapat membuat snapshot manual sebelum eksperimen konfigurasi.</p>
-      <form method="post" action="{{ url_for('instance_snapshot_create', slug=inst.slug) }}">
+      <form method="post" action="{{ url_for('instance_snapshot_create', slug=inst.slug) }}" data-heavy="1" data-loader-msg="Membuat arsip snapshot...">
         <button class="ghost" style="font-size:12px;padding:6px 12px">📸 Buat Snapshot Sekarang</button>
       </form>
     </div>
@@ -159,7 +173,7 @@
               <td class="kv" style="font-size:12px">{{ sn.created_at }}</td>
               <td style="text-align:right;white-space:nowrap">
                 <a class="ghost" href="{{ url_for('instance_snapshot_download', slug=inst.slug, filename=sn.filename) }}" style="padding:3px 8px;font-size:11.5px">Unduh</a>
-                <form method="post" action="{{ url_for('instance_snapshot_restore', slug=inst.slug, filename=sn.filename) }}" onsubmit="return confirm('Rollback data instance ke snapshot {{ sn.filename }}?')" style="display:inline;margin-left:4px">
+                <form method="post" action="{{ url_for('instance_snapshot_restore', slug=inst.slug, filename=sn.filename) }}" data-heavy="1" data-loader-msg="Memulihkan snapshot &amp; memuat ulang instance..." onsubmit="return confirm('Rollback data instance ke snapshot {{ sn.filename }}?')" style="display:inline;margin-left:4px">
                   <button class="warnb" style="padding:3px 8px;font-size:11.5px">Rollback</button>
                 </form>
               </td>
@@ -174,26 +188,26 @@
   </div>
 </details>
 
-<div class="grid2">
+<div class="grid2" style="margin-top:16px">
   <!-- Backup Data -->
-  <section class="card">
+  <section class="card" style="margin:0">
     <h2>📥 Cadangkan Data (Backup)</h2>
-    <p class="kv">Unduh seluruh file percakapan, memory, database sesi, dan konfigurasi workspace ke dalam file arsip <code>.tar.gz</code>.</p>
-    <div style="margin-top:16px">
+    <p class="kv" style="font-size:13px">Unduh seluruh file percakapan, memory, database sesi, dan konfigurasi workspace ke dalam file arsip <code>.tar.gz</code>.</p>
+    <div style="margin-top:14px">
       <a class="btn-primary" href="{{url_for('instance_backup',slug=inst.slug)}}" style="display:inline-flex;align-items:center;gap:6px;font-size:13.5px;padding:9px 16px">📥 Download Backup (.tar.gz)</a>
     </div>
     <p class="kv foot-note">Backup bersifat portable dan dapat dipulihkan ke instance mana saja sewaktu-waktu.</p>
   </section>
 
   <!-- Restore Data -->
-  <section class="card">
+  <section class="card" style="margin:0">
     <h2>📤 Pulihkan Data (Restore)</h2>
-    <p class="kv">Unggah file backup <code>.tar.gz</code> untuk memulihkan seluruh data dan konfigurasi workspace.</p>
-    <form method="post" action="{{url_for('instance_restore',slug=inst.slug)}}" enctype="multipart/form-data" style="margin-top:14px" onsubmit="return confirm('Pulihkan data dari arsip ini? Data yang ada akan ditimpa dan instance dimuat ulang.')">
+    <p class="kv" style="font-size:13px">Unggah file backup <code>.tar.gz</code> untuk memulihkan seluruh data dan konfigurasi workspace.</p>
+    <form method="post" action="{{url_for('instance_restore',slug=inst.slug)}}" data-heavy="1" data-loader-msg="Mengekstrak arsip &amp; memuat ulang instance..." enctype="multipart/form-data" style="margin-top:12px" onsubmit="return confirm('Pulihkan data dari arsip ini? Data yang ada akan ditimpa dan instance dimuat ulang.')">
       <input type="file" name="backup_file" accept=".tar.gz,.tgz" required style="font-size:13px;padding:8px;width:100%;margin-bottom:10px;background:rgba(0,0,0,.3)">
       <button class="warnb" style="padding:9px 16px">Pulihkan Data (Restore)</button>
     </form>
-    <p class="kv foot-note">Setelah diekstrak, sistem akan otomatis melakukan restart instance agar konfigurasi baru aktif.</p>
+    <p class="kv foot-note">Setelah diekstrak, sistem otomatis membuat snapshot cadangan dan me-restart instance.</p>
   </section>
 </div>
 
@@ -214,18 +228,17 @@ async function api(path,opt={}){
   return x;
 }
 
-// Preset Persona 1-Klik
 document.querySelectorAll('.soul-preset-btn').forEach(btn=>{
   btn.addEventListener('click', ()=>{
     let ta=document.getElementById('soul-textarea');
     if(ta){
       ta.value=btn.dataset.content||'';
       ta.focus();
+      showToast('Template persona dimuat — klik Simpan Persona untuk menerapkan');
     }
   });
 });
 
-// Memory Tab Switcher (MEMORY.md / USER.md)
 const memoryCache={{ (memories or {})|tojson }};
 document.querySelectorAll('.mem-tab-btn').forEach(btn=>{
   btn.addEventListener('click', ()=>{
@@ -244,7 +257,6 @@ document.querySelectorAll('.mem-tab-btn').forEach(btn=>{
   });
 });
 
-// Skill Editor Loader
 document.querySelectorAll('.skill-edit-btn').forEach(btn=>{
   btn.addEventListener('click', async ()=>{
     let p=btn.dataset.path;
@@ -254,8 +266,9 @@ document.querySelectorAll('.skill-edit-btn').forEach(btn=>{
       document.getElementById('skill-cat-input').value=btn.dataset.cat||'';
       document.getElementById('skill-content-textarea').value=res.content||'';
       document.getElementById('skill-content-textarea').focus();
+      showToast(`Skill ${btn.dataset.name} dimuat ke editor`);
     }catch(e){
-      alert('Gagal memuat skill: '+e.message);
+      showToast('Gagal memuat skill: '+e.message, 'err');
     }
   });
 });
