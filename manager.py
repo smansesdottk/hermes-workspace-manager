@@ -2093,7 +2093,7 @@ def list_workspace_files(slug: str) -> list[dict]:
     if not os.path.isdir(ws_dir):
         return []
     files = []
-    for entry in sorted(os.scandir(ws_dir), key=lambda e: e.name.lower()):
+    for entry in os.scandir(ws_dir):
         if entry.is_file() and not entry.name.startswith("."):
             st = entry.stat()
             files.append({
@@ -2101,7 +2101,9 @@ def list_workspace_files(slug: str) -> list[dict]:
                 "size": st.st_size,
                 "size_kb": round(st.st_size / 1024.0, 1),
                 "mtime": datetime.fromtimestamp(st.st_mtime, WITA).strftime("%d %b %Y %H:%M"),
+                "mtime_ts": int(st.st_mtime),
             })
+    files.sort(key=lambda f: (-f["mtime_ts"], f["name"].lower()))
     return files
 
 

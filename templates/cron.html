@@ -34,8 +34,16 @@
     <span class="badge" style="font-size:11.5px">{{ cron_jobs|length }} Tugas Terdaftar</span>
   </div>
 
-  <div class="tablewrap">
-    <table>
+  {% if cron_jobs %}
+  <div class="toolbar" style="margin-bottom:10px">
+    <div class="search-wrap">
+      <input type="search" id="cron-search" placeholder="Cari nama tugas atau prompt…">
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="tablewrap scroll-table">
+    <table id="cron-table">
       <thead>
         <tr>
           <th>Nama &amp; Instruksi Tugas</th>
@@ -49,7 +57,7 @@
       <tbody>
         {% if cron_jobs %}
           {% for j in cron_jobs %}
-          <tr>
+          <tr class="cron-data-row" data-search="{{ ((j.name or j.id) ~ ' ' ~ (j.prompt or '') ~ ' ' ~ (j.schedule_display or j.schedule or ''))|lower }}">
             <td>
               <b style="font-size:13.5px;color:#fff">{{ j.name or j.id }}</b>
               <div class="kv" style="font-size:12px;margin-top:3px;max-width:340px;line-height:1.4">
@@ -112,6 +120,7 @@
       </tbody>
     </table>
   </div>
+  <div id="cron-pager" class="pager-bar" hidden></div>
 </section>
 
 <!-- Form Buat Tugas Baru -->
@@ -161,6 +170,9 @@
 function setCronPreset(val){
   const el = document.getElementById('cron-schedule-input');
   if(el){ el.value = val; el.focus(); }
+}
+if(window.initTablePager){
+  window.initTablePager({ tableId: 'cron-table', rowSelector: '.cron-data-row', searchId: 'cron-search', pagerId: 'cron-pager', pageSize: 10 });
 }
 </script>
 {% endblock %}

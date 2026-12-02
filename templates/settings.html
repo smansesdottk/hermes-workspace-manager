@@ -77,11 +77,19 @@
   <summary class="logsum"><b>🧩 Manajer Skills Asisten</b> <span class="kv" style="font-size:12px;font-weight:normal;margin-left:6px">({{ skills|length if skills else 0 }} skill terpasang di <code>/opt/data/skills</code>)</span></summary>
   <div class="grid2" style="margin-top:14px">
     <div>
-      <h3 style="font-size:13.5px;margin-bottom:8px">Daftar Skills Terpasang</h3>
-      <div style="max-height:320px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;padding:8px;background:rgba(0,0,0,.25)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <h3 style="font-size:13.5px;margin:0">Daftar Skills Terpasang</h3>
+        <span id="skills-count-label" class="kv" style="font-size:11.5px">{{ skills|length if skills else 0 }} skill</span>
+      </div>
+      {% if skills %}
+      <div class="search-wrap" style="max-width:100%;margin-bottom:8px">
+        <input type="search" id="skill-search-input" placeholder="Cari skill berdasarkan nama atau deskripsi…">
+      </div>
+      {% endif %}
+      <div id="skills-list-box" style="max-height:310px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;padding:8px;background:rgba(0,0,0,.25)">
         {% if skills %}
           {% for sk in skills %}
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 8px;border-bottom:1px solid var(--line)">
+          <div class="skill-item" data-search="{{ (sk.name ~ ' ' ~ sk.rel_path ~ ' ' ~ sk.description)|lower }}" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 8px;border-bottom:1px solid var(--line)">
             <div style="min-width:0">
               <div style="font-size:12.5px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ sk.name }}</div>
               <div class="kv" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ sk.rel_path }} · {{ sk.description[:60] }}</div>
@@ -95,6 +103,7 @@
             </div>
           </div>
           {% endfor %}
+          <div id="skill-empty-filter" class="kv" style="padding:14px;text-align:center;display:none">Tidak ada skill yang cocok.</div>
         {% else %}
           <div class="kv" style="padding:16px;text-align:center">Belum ada skill terpasang.</div>
         {% endif %}
@@ -104,9 +113,9 @@
     <div>
       <h3 style="font-size:13.5px;margin-bottom:8px">Buat / Edit Skill (<code>SKILL.md</code>)</h3>
       <form method="post" action="{{ url_for('instance_skill_save', slug=inst.slug) }}" style="display:flex;flex-direction:column;gap:8px">
-        <div style="display:flex;gap:8px">
-          <input id="skill-name-input" name="skill_name" placeholder="Nama skill (misal: rekap-absen)" required style="flex:1;font-size:12.5px">
-          <input id="skill-cat-input" name="category" placeholder="Kategori (opsional)" style="width:140px;font-size:12.5px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="skill-name-input" name="skill_name" placeholder="Nama skill (misal: rekap-absen)" required style="flex:1;min-width:150px;font-size:12.5px">
+          <input id="skill-cat-input" name="category" placeholder="Kategori (opsional)" style="flex:0 1 140px;min-width:110px;font-size:12.5px">
         </div>
         <textarea id="skill-content-textarea" name="content" rows="9" placeholder="---&#10;name: rekap-absen&#10;description: Gunakan saat membuat rekap absen harian.&#10;---&#10;&#10;# Instruksi Skill" required style="width:100%;font:12px/1.5 'JetBrains Mono',monospace;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:10px;color:var(--tx);resize:vertical"></textarea>
         <button>💾 Simpan Skill</button>
@@ -119,20 +128,35 @@
 <details class="card" style="margin-top:16px">
   <summary class="logsum"><b>📁 File Dokumen Workspace</b> <span class="kv" style="font-size:12px;font-weight:normal;margin-left:6px">({{ ws_files|length if ws_files else 0 }} file di <code>/opt/data/workspace/</code>)</span></summary>
   <div style="margin-top:14px">
-    <form method="post" action="{{ url_for('instance_file_upload', slug=inst.slug) }}" enctype="multipart/form-data" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
+    <form method="post" action="{{ url_for('instance_file_upload', slug=inst.slug) }}" enctype="multipart/form-data" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
       <input type="file" name="workspace_file" required style="flex:1;min-width:220px;font-size:12.5px;padding:7px;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:6px">
       <button style="padding:8px 14px">⬆️ Unggah ke Workspace</button>
     </form>
-    <div class="tablewrap">
-      <table>
+    {% if ws_files %}
+    <div class="toolbar" style="margin-bottom:10px">
+      <div class="search-wrap">
+        <input type="search" id="ws-file-search" placeholder="Cari nama file workspace…">
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span class="kv" style="font-size:12px">Urutkan:</span>
+        <select id="ws-file-sort" style="padding:6px 10px;font-size:12px">
+          <option value="newest" selected>Terbaru diubah</option>
+          <option value="name">Nama (A–Z)</option>
+          <option value="size">Ukuran terbesar</option>
+        </select>
+      </div>
+    </div>
+    {% endif %}
+    <div class="tablewrap scroll-table">
+      <table id="ws-files-table">
         <thead><tr><th>Nama File</th><th>Ukuran</th><th>Diubah</th><th style="text-align:right">Aksi</th></tr></thead>
         <tbody>
           {% if ws_files %}
             {% for wf in ws_files %}
-            <tr>
-              <td class="mono" style="font-size:12.5px">{{ wf.name }}</td>
-              <td class="mono" style="font-size:12px">{{ wf.size_kb }} KB</td>
-              <td class="kv" style="font-size:12px">{{ wf.mtime }}</td>
+            <tr class="ws-file-row" data-search="{{ wf.name|lower }}" data-name="{{ wf.name|lower }}" data-size="{{ wf.size }}" data-mtime="{{ wf.mtime_ts or 0 }}">
+              <td class="mono" style="font-size:12.5px;max-width:380px;overflow-wrap:anywhere">{{ wf.name }}</td>
+              <td class="mono" style="font-size:12px;white-space:nowrap">{{ wf.size_kb }} KB</td>
+              <td class="kv" style="font-size:12px;white-space:nowrap">{{ wf.mtime }}</td>
               <td style="text-align:right;white-space:nowrap">
                 <a class="ghost" href="{{ url_for('instance_file_download', slug=inst.slug, filename=wf.name) }}" style="padding:3px 8px;font-size:11.5px">Unduh</a>
                 <form method="post" action="{{ url_for('instance_file_delete', slug=inst.slug, filename=wf.name) }}" onsubmit="return confirm('Hapus file {{ wf.name }}?')" style="display:inline;margin-left:4px">
@@ -147,6 +171,7 @@
         </tbody>
       </table>
     </div>
+    <div id="ws-files-pager" class="pager-bar" hidden></div>
   </div>
 </details>
 
@@ -160,7 +185,7 @@
         <button class="ghost" style="font-size:12px;padding:6px 12px">📸 Buat Snapshot Sekarang</button>
       </form>
     </div>
-    <div class="tablewrap">
+    <div class="tablewrap scroll-table" style="max-height:300px">
       <table>
         <thead><tr><th>File Snapshot</th><th>Pemicu</th><th>Ukuran</th><th>Waktu</th><th style="text-align:right">Aksi</th></tr></thead>
         <tbody>
@@ -272,5 +297,50 @@ document.querySelectorAll('.skill-edit-btn').forEach(btn=>{
     }
   });
 });
+
+// Pencarian Skills
+const skillSearchInput = document.getElementById('skill-search-input');
+const skillCountLabel = document.getElementById('skills-count-label');
+const skillEmptyFilter = document.getElementById('skill-empty-filter');
+if(skillSearchInput){
+  skillSearchInput.addEventListener('input', ()=>{
+    const q = (skillSearchInput.value || '').trim().toLowerCase();
+    const items = document.querySelectorAll('#skills-list-box .skill-item');
+    let shown = 0;
+    items.forEach(it => {
+      const ok = !q || (it.dataset.search || '').includes(q);
+      it.style.display = ok ? 'flex' : 'none';
+      if(ok) shown++;
+    });
+    if(skillCountLabel) skillCountLabel.textContent = q ? `${shown} / ${items.length} skill` : `${items.length} skill`;
+    if(skillEmptyFilter) skillEmptyFilter.style.display = (items.length > 0 && shown === 0) ? 'block' : 'none';
+  });
+}
+
+// Pagination & Sortir Workspace Files
+const wsPager = window.initTablePager ? window.initTablePager({
+  tableId: 'ws-files-table',
+  rowSelector: '.ws-file-row',
+  searchId: 'ws-file-search',
+  pagerId: 'ws-files-pager',
+  pageSize: 10
+}) : null;
+
+const wsSortSel = document.getElementById('ws-file-sort');
+if(wsSortSel){
+  wsSortSel.addEventListener('change', ()=>{
+    const tbody = document.querySelector('#ws-files-table tbody');
+    if(!tbody) return;
+    const rows = Array.from(tbody.querySelectorAll('.ws-file-row'));
+    const mode = wsSortSel.value;
+    rows.sort((a, b) => {
+      if(mode === 'name') return (a.dataset.name || '').localeCompare(b.dataset.name || '');
+      if(mode === 'size') return (parseInt(b.dataset.size||'0', 10)) - (parseInt(a.dataset.size||'0', 10));
+      return (parseInt(b.dataset.mtime||'0', 10)) - (parseInt(a.dataset.mtime||'0', 10));
+    });
+    rows.forEach(r => tbody.appendChild(r));
+    if(wsPager) wsPager.refresh();
+  });
+}
 </script>
 {% endblock %}

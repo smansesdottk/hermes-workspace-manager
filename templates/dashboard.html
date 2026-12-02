@@ -136,7 +136,7 @@
 
       <div class="toolbar">
         <div class="search-wrap">
-          <input type="search" id="inst-search" placeholder="Cari nama workspace atau pemilik…" oninput="filterInstances()">
+          <input type="search" id="inst-search" placeholder="Cari nama workspace atau pemilik…">
         </div>
         <div class="filter-pills">
           <button type="button" class="filter-pill active" data-filter="all" onclick="setInstFilter('all', this)">Semua ({{ total_inst }})</button>
@@ -146,7 +146,7 @@
         </div>
       </div>
 
-      <div class="tablewrap">
+      <div class="tablewrap scroll-table tall">
         <table id="instances-table">
           <thead>
             <tr>
@@ -162,7 +162,7 @@
           <tbody>
             {% for i in instances %}
             {% set row_state = 'expired' if i.expiry.is_expired else i.status %}
-            <tr class="inst-data-row" data-slug="{{ i.slug|lower }}" data-owner="{{ i.username|lower }}" data-state="{{ row_state }}">
+            <tr class="inst-data-row" data-slug="{{ i.slug|lower }}" data-owner="{{ i.username|lower }}" data-search="{{ (i.slug ~ ' ' ~ i.username)|lower }}" data-state="{{ row_state }}">
               <td>
                 <a class="slug" href="{{url_for('instance_page',slug=i.slug)}}"><b>{{i.slug}}</b></a>
                 <div class="mono" style="font-size:11px;color:var(--dim)">:{{i.hermes_port}} / :{{i.router_port}}</div>
@@ -224,33 +224,44 @@
           </tbody>
         </table>
       </div>
+      <div id="instances-pager" class="pager-bar" hidden></div>
       <p class="kv foot-note">💡 Instance yang kedaluwarsa otomatis dimatikan (stop) dan akses workspace terkunci hingga masa aktif diperpanjang.</p>
     </div>
 
     <!-- Riwayat Antrean Permintaan (Semua Status) -->
-    <details class="card" {{ 'open' if requests_queue and pending_reqs == 0 else '' }}>
+    <details class="card">
       <summary class="logsum">
         <b>📋 Riwayat Seluruh Permintaan Workspace</b>
         <span class="kv" style="font-size:12px;margin-left:6px">({{ requests_queue|length if requests_queue else 0 }} entri)</span>
       </summary>
-      <div class="tablewrap" style="margin-top:12px">
-        <table>
-          <thead>
-            <tr><th>Pemohon</th><th>Workspace</th><th>Paket</th><th>Status</th><th>Tinjauan Admin</th></tr>
-          </thead>
-          <tbody>
-            {% for req in requests_queue %}
-            <tr>
-              <td><b>{{ req.name }}</b> <span class="mono kv" style="font-size:11.5px">({{ req.contact }})</span><div class="kv" style="font-size:11px">{{ req.created_label }}</div></td>
-              <td><code>{{ req.desired_slug }}</code></td>
-              <td><span class="badge" style="font-size:11px">{{ req.plan_id }}</span></td>
-              <td><span class="badge {{ 'b-part' if req.status=='pending' else ('b-run' if req.status=='approved' else 'b-err') }}" style="font-size:11px">{{ req.status }}</span></td>
-              <td class="kv" style="font-size:12px">{{ req.reviewed_by or '—' }}{% if req.review_note %} · {{ req.review_note }}{% endif %}</td>
-            </tr>
-            {% endfor %}
-            {% if not requests_queue %}<tr><td colspan="5" class="empty">Belum ada pengajuan workspace dari landing page.</td></tr>{% endif %}
-          </tbody>
-        </table>
+      <div style="margin-top:12px">
+        {% if requests_queue %}
+        <div class="toolbar" style="margin-bottom:10px">
+          <div class="search-wrap">
+            <input type="search" id="req-search" placeholder="Cari pemohon, kontak, atau workspace…">
+          </div>
+        </div>
+        {% endif %}
+        <div class="tablewrap scroll-table" style="max-height:340px">
+          <table id="requests-table">
+            <thead>
+              <tr><th>Pemohon</th><th>Workspace</th><th>Paket</th><th>Status</th><th>Tinjauan Admin</th></tr>
+            </thead>
+            <tbody>
+              {% for req in requests_queue %}
+              <tr class="req-data-row" data-search="{{ (req.name ~ ' ' ~ req.contact ~ ' ' ~ req.desired_slug ~ ' ' ~ req.status)|lower }}">
+                <td><b>{{ req.name }}</b> <span class="mono kv" style="font-size:11.5px">({{ req.contact }})</span><div class="kv" style="font-size:11px">{{ req.created_label }}</div></td>
+                <td><code>{{ req.desired_slug }}</code></td>
+                <td><span class="badge" style="font-size:11px">{{ req.plan_id }}</span></td>
+                <td><span class="badge {{ 'b-part' if req.status=='pending' else ('b-run' if req.status=='approved' else 'b-err') }}" style="font-size:11px">{{ req.status }}</span></td>
+                <td class="kv" style="font-size:12px">{{ req.reviewed_by or '—' }}{% if req.review_note %} · {{ req.review_note }}{% endif %}</td>
+              </tr>
+              {% endfor %}
+              {% if not requests_queue %}<tr><td colspan="5" class="empty">Belum ada pengajuan workspace dari landing page.</td></tr>{% endif %}
+            </tbody>
+          </table>
+        </div>
+        <div id="requests-pager" class="pager-bar" hidden></div>
       </div>
     </details>
   </div>
@@ -317,10 +328,10 @@
           <div class="kv" style="font-size:12.5px">Daftar akun beserta workspace yang dimiliki.</div>
         </div>
         <div class="search-wrap" style="max-width:280px">
-          <input type="search" id="user-search" placeholder="Cari username atau slug…" oninput="filterUsers()">
+          <input type="search" id="user-search" placeholder="Cari username atau slug…">
         </div>
       </div>
-      <div class="tablewrap">
+      <div class="tablewrap scroll-table tall">
         <table class="usertable" id="users-table">
           <thead>
             <tr>
@@ -370,6 +381,7 @@
           </tbody>
         </table>
       </div>
+      <div id="users-pager" class="pager-bar" hidden></div>
     </div>
   </div>
 
@@ -479,25 +491,56 @@
 
   <!-- TAB 4: PAKET HARGA & AUDIT -->
   <div id="tab-billing" class="subtab-panel">
-    <details class="card" style="margin-top:0" open>
-      <summary class="logsum"><b>💳 Konfigurasi Paket Berlangganan (Landing Page)</b></summary>
-      <div style="display:flex;flex-direction:column;gap:14px;margin-top:14px">
+    <div class="card" style="margin-top:0">
+      <div class="card-head">
+        <div>
+          <h2 style="margin:0 0 3px">🛡️ Riwayat Aktivitas &amp; Audit Trail</h2>
+          <div class="kv" style="font-size:12px">{{ audits|length }} aktivitas terakhir · Waktu Makassar (WITA UTC+8)</div>
+        </div>
+        <div class="search-wrap" style="max-width:260px">
+          <input type="search" id="audit-search" placeholder="Filter aktor atau aksi…">
+        </div>
+      </div>
+      <div class="tablewrap scroll-table">
+        <table id="audit-table">
+          <thead>
+            <tr><th>Waktu (WITA)</th><th>Aktor</th><th>Aksi</th><th>Rincian</th></tr>
+          </thead>
+          <tbody>
+            {% for a in audits %}
+            <tr class="audit-data-row" data-search="{{ (a.actor ~ ' ' ~ a.action ~ ' ' ~ a.detail)|lower }}">
+              <td class="mono" style="font-size:12px;white-space:nowrap">{{ a.ts }}</td>
+              <td><b>{{ a.actor }}</b></td>
+              <td><span class="badge" style="font-size:11px">{{ a.action }}</span></td>
+              <td class="mono" style="font-size:12px;color:var(--dim);max-width:420px;overflow-wrap:anywhere">{{ a.detail }}</td>
+            </tr>
+            {% endfor %}
+            {% if not audits %}<tr><td colspan="4" class="empty">Belum ada catatan audit.</td></tr>{% endif %}
+          </tbody>
+        </table>
+      </div>
+      <div id="audit-pager" class="pager-bar" hidden></div>
+    </div>
+
+    <details class="card">
+      <summary class="logsum"><b>💳 Konfigurasi Paket Berlangganan (Landing Page)</b> <span class="kv" style="font-size:12px;font-weight:normal;margin-left:6px">({{ plans|length }} paket)</span></summary>
+      <div class="grid2" style="margin-top:14px">
         {% for p in plans %}
         <form method="post" action="{{ url_for('admin_update_pricing', plan_id=p.id) }}" class="card" style="margin:0;padding:16px;background:rgba(255,255,255,.02);border:1px solid var(--line2)">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <input name="name" value="{{ p.name }}" placeholder="Nama Paket" style="font-weight:700;font-size:14.5px;width:230px" required>
-              <span class="mono" style="font-size:11px;color:var(--dim)">ID: {{ p.id }}</span>
+              <input name="name" value="{{ p.name }}" placeholder="Nama Paket" style="font-weight:700;font-size:14px;width:185px" required>
+              <span class="mono" style="font-size:11px;color:var(--dim)">{{ p.id }}</span>
             </div>
             <div style="display:flex;align-items:center;gap:6px">
-              <select name="is_active" style="padding:6px 10px;font-size:12px">
-                <option value="1" {{ 'selected' if p.is_active==1 else '' }}>Aktif (Tayang)</option>
-                <option value="0" {{ 'selected' if p.is_active==0 else '' }}>Nonaktif (Sembunyikan)</option>
+              <select name="is_active" style="padding:5px 8px;font-size:12px">
+                <option value="1" {{ 'selected' if p.is_active==1 else '' }}>Aktif</option>
+                <option value="0" {{ 'selected' if p.is_active==0 else '' }}>Nonaktif</option>
               </select>
-              <button style="padding:6px 14px;font-size:12px">Simpan Paket</button>
+              <button style="padding:5px 12px;font-size:12px">Simpan</button>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:10px;margin-bottom:12px">
+          <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:10px;margin-bottom:10px">
             <div>
               <label class="kv" style="font-size:11.5px;display:block;margin-bottom:3px">Harga Asli (Rp):</label>
               <input name="original_price" type="number" value="{{ p.original_price }}" style="width:100%;padding:6px 8px;font-size:13px" required>
@@ -516,44 +559,14 @@
             </div>
           </div>
           <div>
-            <label class="kv" style="font-size:11.5px;display:block;margin-bottom:4px">Daftar Fitur Paket (1 baris per poin fitur):</label>
-            <textarea name="features" rows="3" style="width:100%;padding:8px 10px;font-size:12.5px;background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:6px;color:var(--tx);line-height:1.5" placeholder="Tuliskan poin-poin fitur...">{{ p.features|join('\n') }}</textarea>
+            <label class="kv" style="font-size:11.5px;display:block;margin-bottom:4px">Daftar Fitur Paket (1 baris per poin):</label>
+            <textarea name="features" rows="3" style="width:100%;padding:8px 10px;font-size:12px;background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:6px;color:var(--tx);line-height:1.5" placeholder="Tuliskan poin-poin fitur...">{{ p.features|join('\n') }}</textarea>
           </div>
         </form>
         {% endfor %}
       </div>
       <p class="kv foot-note">💡 Perubahan paket langsung tersinkronisasi ke halaman beranda.</p>
     </details>
-
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h2 style="margin:0 0 3px">🛡️ Riwayat Aktivitas &amp; Audit Trail</h2>
-          <div class="kv" style="font-size:12px">{{ audits|length }} aktivitas terakhir · Waktu Makassar (WITA UTC+8)</div>
-        </div>
-        <div class="search-wrap" style="max-width:260px">
-          <input type="search" id="audit-search" placeholder="Filter aktor atau aksi…" oninput="filterAudits()">
-        </div>
-      </div>
-      <div class="tablewrap">
-        <table id="audit-table">
-          <thead>
-            <tr><th>Waktu (WITA)</th><th>Aktor</th><th>Aksi</th><th>Rincian</th></tr>
-          </thead>
-          <tbody>
-            {% for a in audits %}
-            <tr class="audit-data-row" data-search="{{ (a.actor ~ ' ' ~ a.action ~ ' ' ~ a.detail)|lower }}">
-              <td class="mono" style="font-size:12px;white-space:nowrap">{{ a.ts }}</td>
-              <td><b>{{ a.actor }}</b></td>
-              <td><span class="badge" style="font-size:11px">{{ a.action }}</span></td>
-              <td class="mono" style="font-size:12px;color:var(--dim)">{{ a.detail }}</td>
-            </tr>
-            {% endfor %}
-            {% if not audits %}<tr><td colspan="4" class="empty">Belum ada catatan audit.</td></tr>{% endif %}
-          </tbody>
-        </table>
-      </div>
-    </div>
   </div>
 
 <script>
@@ -571,30 +584,25 @@ function switchAdminTab(tabId){
 })();
 
 let currentInstFilter = 'all';
+const instancesPager = window.initTablePager ? window.initTablePager({
+  tableId: 'instances-table',
+  rowSelector: '.inst-data-row',
+  searchId: 'inst-search',
+  pagerId: 'instances-pager',
+  pageSize: 10,
+  customMatch: row => currentInstFilter === 'all' || row.dataset.state === currentInstFilter
+}) : null;
+
 function setInstFilter(flt, btn){
   currentInstFilter = flt;
   document.querySelectorAll('.filter-pill').forEach(b => b.classList.toggle('active', b === btn));
-  filterInstances();
+  if(instancesPager) instancesPager.refresh();
 }
-function filterInstances(){
-  const q = (document.getElementById('inst-search')?.value || '').trim().toLowerCase();
-  document.querySelectorAll('.inst-data-row').forEach(row => {
-    const matchText = !q || row.dataset.slug.includes(q) || row.dataset.owner.includes(q);
-    const matchState = currentInstFilter === 'all' || row.dataset.state === currentInstFilter;
-    row.style.display = (matchText && matchState) ? '' : 'none';
-  });
-}
-function filterUsers(){
-  const q = (document.getElementById('user-search')?.value || '').trim().toLowerCase();
-  document.querySelectorAll('.user-data-row').forEach(row => {
-    row.style.display = (!q || row.dataset.search.includes(q)) ? '' : 'none';
-  });
-}
-function filterAudits(){
-  const q = (document.getElementById('audit-search')?.value || '').trim().toLowerCase();
-  document.querySelectorAll('.audit-data-row').forEach(row => {
-    row.style.display = (!q || row.dataset.search.includes(q)) ? '' : 'none';
-  });
+
+if(window.initTablePager){
+  window.initTablePager({ tableId: 'requests-table', rowSelector: '.req-data-row', searchId: 'req-search', pagerId: 'requests-pager', pageSize: 10 });
+  window.initTablePager({ tableId: 'users-table', rowSelector: '.user-data-row', searchId: 'user-search', pagerId: 'users-pager', pageSize: 10 });
+  window.initTablePager({ tableId: 'audit-table', rowSelector: '.audit-data-row', searchId: 'audit-search', pagerId: 'audit-pager', pageSize: 10 });
 }
 
 let refreshSeedCheck = () => {};

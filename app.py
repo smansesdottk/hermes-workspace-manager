@@ -248,7 +248,7 @@ def dashboard():
     if u["role"] == "admin":
         insts = manager.list_instances()
         users = manager.list_users()
-        audits = manager.list_audit(40)
+        audits = manager.list_audit(100)
         plans = manager.list_pricing_plans(active_only=False)
         host_health = manager.get_host_health()
         requests_queue = manager.list_instance_requests()
