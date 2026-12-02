@@ -985,7 +985,7 @@ function switchShowcaseTab(tab){
         </ul>
       </div>
 
-      <a href="#kontak" class="{{ 'btn-primary' if p.id in ('pro_gemini','ultimate_claude') else 'btn-secondary' }}" style="text-align:center;width:100%;padding:12px;font-size:14px;font-weight:600;border-radius:10px">
+      <a href="#kontak" onclick="if(document.getElementById('req-plan-select'))document.getElementById('req-plan-select').value='{{ p.id }}'" class="{{ 'btn-primary' if p.id in ('pro_gemini','ultimate_claude') else 'btn-secondary' }}" style="text-align:center;width:100%;padding:12px;font-size:14px;font-weight:600;border-radius:10px">
         Pilih Paket Ini →
       </a>
     </div>
@@ -999,14 +999,49 @@ function switchShowcaseTab(tab){
     <div class="cta-badge">AKSES EKSKLUSIF</div>
     <h2>Tertarik Memiliki AI Workspace Sendiri?</h2>
     <p>
-      Pendaftaran saat ini <b>belum dibuka secara umum</b> demi menjaga kualitas performa dan isolasi resource server. Jika Anda membutuhkan workspace Hermes Agent pribadi, silakan hubungi administrator.
+      Pendaftaran saat ini dikurasi secara terarah demi menjaga kualitas performa dan isolasi resource server. Ajukan permintaan pembuatan workspace di bawah ini atau masuk langsung jika sudah memiliki akun.
     </p>
+
+    <!-- Form Pengajuan Akses Workspace -->
+    <form method="post" action="{{ url_for('submit_access_request') }}" style="max-width:560px;margin:24px auto 26px;text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--line2);border-radius:14px;padding:20px">
+      <input type="text" name="website" value="" tabindex="-1" autocomplete="off" style="display:none">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+        <div>
+          <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">Nama Lengkap / Instansi</label>
+          <input name="name" placeholder="Contoh: Budi / SMAN 11" required style="width:100%">
+        </div>
+        <div>
+          <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">No. WhatsApp / Username Telegram</label>
+          <input name="contact" placeholder="Contoh: 0812xxxx / @username" required style="width:100%">
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+        <div>
+          <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">Nama Subdomain Diinginkan</label>
+          <input name="desired_slug" placeholder="misal: budi-ai" pattern="[a-z][a-z0-9-]{1,30}" required style="width:100%">
+        </div>
+        <div>
+          <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">Pilihan Paket</label>
+          <select name="plan_id" id="req-plan-select" style="width:100%;background:#12151a;color:#f7f8f8">
+            {% for p in plans %}
+            <option value="{{ p.id }}">{{ p.name }} (Rp {{ "{:,}".format(p.promo_price).replace(',', '.') }})</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div style="margin-bottom:12px">
+        <label class="kv" style="font-size:12px;display:block;margin-bottom:4px">Kebutuhan / Catatan Singkat (opsional)</label>
+        <input name="notes" placeholder="Contoh: Untuk asisten guru & integrasi WhatsApp" style="width:100%">
+      </div>
+      <button class="btn-primary" style="width:100%;padding:11px;font-size:14px">📩 Ajukan Pembuatan Workspace →</button>
+    </form>
+
     <div class="cta-contact-cards">
       <div class="contact-card">
         <div class="contact-icon">💬</div>
         <div class="contact-info">
-          <b>Hubungi Admin</b>
-          <span>Kontak pengelola untuk pembuatan akun &amp; alokasi resource</span>
+          <b>Proses Cepat &amp; Terisolasi</b>
+          <span>Admin meninjau pengajuan dan mengalokasikan subdomain pribadi Anda</span>
         </div>
       </div>
       <div class="contact-card">

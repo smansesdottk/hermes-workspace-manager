@@ -8,6 +8,7 @@ panel.db-wal
 # --- Data & state instance pengguna (berisi password, API key, JWT) ---
 instances/
 tunnel-logs/
+.docker_clean_config/
 
 # --- Python ---
 __pycache__/

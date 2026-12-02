@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""docker_ops.py — satu-satunya jalur eksekusi Docker untuk panel.
+"""docker_ops.py — satu-satunya jalur eksekusi Docker untuk panel (Linux & Windows).
 
 Aturan keamanan:
 - Tidak ada shell string: setiap perintah berupa list argv.
@@ -11,19 +11,71 @@ from __future__ import annotations
 
 import json
 import os
-import pty
 import re
 import shutil
 import struct
 import subprocess
+import sys
 import threading
 import time
 import uuid
-import fcntl
-import termios
+
+# Modul PTY POSIX (hanya ada di Linux/macOS, tidak tersedia secara bawaan di Windows)
+try:
+    import pty
+    import tty
+    import termios
+    import fcntl
+    _HAS_PTY = True
+except ImportError:
+    pty = None
+    tty = None
+    termios = None
+    fcntl = None
+    _HAS_PTY = False
+
+
+def _find_docker_bin() -> str:
+    """Mencari lokasi biner docker secara cerdas lintas platform."""
+    which_docker = shutil.which("docker")
+    if which_docker:
+        return which_docker
+    if sys.platform == "win32":
+        win_candidates = [
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Docker", "Docker", "resources", "bin", "docker.exe"),
+            os.path.join(os.environ.get("ProgramW6432", r"C:\Program Files"), "Docker", "Docker", "resources", "bin", "docker.exe"),
+            os.path.join(os.environ.get("LOCALAPPDATA", r"C:\Users\Default\AppData\Local"), "Docker", "resources", "bin", "docker.exe"),
+        ]
+        for c in win_candidates:
+            if os.path.isfile(c):
+                return c
+        return "docker"
+    return "/usr/bin/docker" if os.path.isfile("/usr/bin/docker") else "docker"
+
 
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
-DOCKER_BIN = "/usr/bin/docker"
+DOCKER_BIN = _find_docker_bin()
+
+# Ringan TTL cache untuk mengurangi beban subprocess polling (/links & /dashboard)
+_STATS_CACHE: dict[str, tuple[float, dict | None]] = {}
+_DISK_CACHE: dict[str, tuple[float, int]] = {}
+_CACHE_LOCK = threading.Lock()
+_STATS_TTL_SEC = 12.0
+_DISK_TTL_SEC = 30.0
+
+
+def invalidate_instance_cache(slug: str | None = None) -> None:
+    """Bersihkan cache stats & disk untuk instance tertentu (atau seluruh cache)."""
+    with _CACHE_LOCK:
+        if slug is None:
+            _STATS_CACHE.clear()
+            _DISK_CACHE.clear()
+            return
+        for s in ("hermes", "9router"):
+            _STATS_CACHE.pop(container_name(slug, s), None)
+        for p in list(_DISK_CACHE.keys()):
+            if os.path.basename(p.rstrip("/\\")) == slug:
+                _DISK_CACHE.pop(p, None)
 
 
 def validate_slug(slug: str) -> str:
@@ -33,11 +85,43 @@ def validate_slug(slug: str) -> str:
 
 
 def _run(argv: list[str], timeout: int = 60) -> dict:
-    """Jalankan subprocess tanpa shell. Return dict hasil."""
+    """Jalankan subprocess tanpa shell secara lintas platform. Return dict hasil."""
+    env = os.environ.copy()
+    if sys.platform != "win32":
+        env["PATH"] = "/usr/bin:/bin:/usr/local/bin:" + env.get("PATH", "")
+    else:
+        extra_paths = [
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Docker", "Docker", "resources", "bin"),
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Docker", "Docker", "resources"),
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Docker", "Docker"),
+            os.path.join(os.environ.get("ProgramW6432", r"C:\Program Files"), "Docker", "Docker", "resources", "bin"),
+            os.path.join(os.environ.get("ProgramW6432", r"C:\Program Files"), "Docker", "Docker", "resources"),
+            os.path.join(os.environ.get("ProgramW6432", r"C:\Program Files"), "Docker", "Docker"),
+            os.path.join(os.environ.get("LOCALAPPDATA", r"C:\Users\Default\AppData\Local"), "Docker", "resources", "bin"),
+            os.path.join(os.environ.get("LOCALAPPDATA", r"C:\Users\Default\AppData\Local"), "Programs", "Docker", "Docker", "resources", "bin"),
+        ]
+        curr_path = env.get("PATH", "")
+        for ep in extra_paths:
+            if os.path.isdir(ep) and ep not in curr_path:
+                curr_path = ep + os.pathsep + curr_path
+        env["PATH"] = curr_path
+
+        # Isolasi DOCKER_CONFIG di Windows untuk mencegah crash docker-credential-desktop saat pull
+        docker_clean_cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".docker_clean_config")
+        try:
+            os.makedirs(docker_clean_cfg, exist_ok=True)
+            cfg_file = os.path.join(docker_clean_cfg, "config.json")
+            if not os.path.isfile(cfg_file):
+                with open(cfg_file, "w", encoding="utf-8") as f:
+                    f.write("{}\n")
+            env["DOCKER_CONFIG"] = docker_clean_cfg
+        except Exception:
+            pass
+
     try:
         p = subprocess.run(
             argv, capture_output=True, text=True,
-            timeout=timeout, env={"PATH": "/usr/bin:/bin:/usr/local/bin"},
+            timeout=timeout, env=env,
         )
         return {"ok": p.returncode == 0, "out": p.stdout[-20000:], "err": p.stderr[-8000:], "code": p.returncode}
     except subprocess.TimeoutExpired:
@@ -47,9 +131,24 @@ def _run(argv: list[str], timeout: int = 60) -> dict:
 
 
 def compose(project_dir: str, *args: str, timeout: int = 300) -> dict:
-    """docker compose di dalam folder project instance."""
-    return _run([DOCKER_BIN, "compose", "-f", f"{project_dir}/compose.yaml", "--project-directory", project_dir,
-                 *args], timeout=timeout)
+    """docker compose di dalam folder project instance (dukung Compose V2 & V1)."""
+    compose_file = os.path.join(project_dir, "compose.yaml")
+    if not os.path.isfile(compose_file):
+        alt = os.path.join(project_dir, "docker-compose.yml")
+        if os.path.isfile(alt):
+            compose_file = alt
+
+    cmd = [DOCKER_BIN, "compose", "-f", compose_file, "--project-directory", project_dir, *args]
+    r = _run(cmd, timeout=timeout)
+
+    if not r["ok"] and ("is not a docker command" in r["err"] or "unknown shorthand flag" in r["err"] or "unknown flag" in r["err"]):
+        dc_bin = shutil.which("docker-compose") or "docker-compose"
+        alt_cmd = [dc_bin, "-f", compose_file, "--project-directory", project_dir, *args]
+        r_alt = _run(alt_cmd, timeout=timeout)
+        if r_alt["ok"] or r_alt["code"] == 0:
+            return r_alt
+
+    return r
 
 
 def container_name(instance: str, service: str) -> str:
@@ -76,32 +175,134 @@ def inspect_json(name: str) -> list | None:
 
 def logs(instance: str, service: str, tail: int = 120) -> str:
     tail = max(10, min(int(tail), 500))
-    r = _run([DOCKER_BIN, "logs", "--tail", str(tail), container_name(instance, service)], timeout=45)
-    text = r["out"] or r["err"]
-    # strip ANSI agar log aman ditampilkan mentah di browser
-    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+    cname = container_name(instance, service)
+    r = _run([DOCKER_BIN, "logs", "--tail", str(tail), cname], timeout=45)
+    err_msg = str(r.get("err") or "")
+    text = str(r.get("out") or "") + (("\n" + err_msg) if err_msg else "")
+
+    if not text.strip():
+        st = inspect_json(cname)
+        if st and isinstance(st, list) and len(st) > 0:
+            state = st[0].get("State", {})
+            status = state.get("Status", "unknown")
+            started = state.get("StartedAt", "-")
+            text = f"[{cname} status: {status}, started: {started}]\n(Belum ada output log baru dari container ini)"
+        else:
+            text = f"(Belum ada log dari container {cname})"
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).strip()
 
 
-def stats_line(container: str) -> dict | None:
+def stats_line(container: str, use_cache: bool = True) -> dict | None:
+    now = time.monotonic()
+    if use_cache:
+        with _CACHE_LOCK:
+            cached = _STATS_CACHE.get(container)
+            if cached and (now - cached[0]) < _STATS_TTL_SEC:
+                return cached[1]
     r = _run([DOCKER_BIN, "stats", "--no-stream", "--format",
               "{{.MemUsage}}\\t{{.CPUPerc}}", container], timeout=45)
-    if not r["ok"]:
-        return None
-    parts = r["out"].strip().split("\t")
-    if len(parts) != 2:
-        return None
-    return {"mem": parts[0].strip(), "cpu": parts[1].strip()}
+    result = None
+    if r["ok"]:
+        parts = r["out"].strip().split("\t")
+        if len(parts) == 2:
+            result = {"mem": parts[0].strip(), "cpu": parts[1].strip()}
+    if use_cache:
+        with _CACHE_LOCK:
+            _STATS_CACHE[container] = (now, result)
+    return result
 
 
-def disk_usage(path: str) -> int:
-    """du -sb pada folder data instance."""
-    r = _run(["/usr/bin/du", "-sb", path], timeout=60)
+def disk_usage(path: str, use_cache: bool = True) -> int:
+    """Menghitung total ukuran folder data instance lintas platform (dengan TTL cache 30 detik)."""
+    if not os.path.exists(path):
+        return 0
+    now = time.monotonic()
+    if use_cache:
+        with _CACHE_LOCK:
+            cached = _DISK_CACHE.get(path)
+            if cached and (now - cached[0]) < _DISK_TTL_SEC:
+                return cached[1]
+
+    val = None
+    if sys.platform != "win32" and shutil.which("du"):
+        r = _run([shutil.which("du") or "/usr/bin/du", "-sb", path], timeout=60)
+        if r["ok"]:
+            try:
+                val = int(r["out"].split()[0])
+            except (ValueError, IndexError):
+                val = None
+
+    if val is None:
+        total = 0
+        try:
+            for root, _, files in os.walk(path):
+                for f in files:
+                    fp = os.path.join(root, f)
+                    try:
+                        if not os.path.islink(fp):
+                            total += os.path.getsize(fp)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+        val = total
+
+    if use_cache:
+        with _CACHE_LOCK:
+            _DISK_CACHE[path] = (now, val)
+    return val
+
+
+def list_orphan_containers(active_slugs: set[str]) -> list[dict]:
+    """Deteksi container dockerman-* yang tidak terdaftar lagi di database panel."""
+    r = _run([DOCKER_BIN, "ps", "-a", "--filter", "name=^dockerman-",
+              "--format", "{{.Names}}\t{{.Status}}\t{{.State}}"], timeout=15)
     if not r["ok"]:
-        return 0
-    try:
-        return int(r["out"].split()[0])
-    except (ValueError, IndexError):
-        return 0
+        return []
+    orphans = []
+    for line in r["out"].splitlines():
+        parts = line.split("\t")
+        if not parts or not parts[0]:
+            continue
+        cname = parts[0].strip()
+        m = re.match(r"^dockerman-(.+)-(hermes|9router)$", cname)
+        if not m:
+            continue
+        slug = m.group(1)
+        if slug not in active_slugs:
+            orphans.append({
+                "name": cname,
+                "slug": slug,
+                "service": m.group(2),
+                "status": parts[1].strip() if len(parts) > 1 else "",
+                "state": parts[2].strip() if len(parts) > 2 else "",
+            })
+    return orphans
+
+
+def cleanup_orphan_containers(active_slugs: set[str]) -> dict:
+    """Hapus container & network dockerman yatim yang tidak ada di database panel."""
+    orphans = list_orphan_containers(active_slugs)
+    removed = []
+    failed = []
+    for o in orphans:
+        res = _run([DOCKER_BIN, "rm", "-f", o["name"]], timeout=30)
+        if res["ok"]:
+            removed.append(o["name"])
+        else:
+            failed.append({"name": o["name"], "error": res.get("err", "")})
+    net_res = _run([DOCKER_BIN, "network", "ls", "--filter", "name=^dm-net-", "--format", "{{.Name}}"], timeout=15)
+    removed_nets = []
+    if net_res["ok"]:
+        for net_name in net_res["out"].splitlines():
+            net_name = net_name.strip()
+            if net_name.startswith("dm-net-"):
+                nslug = net_name[len("dm-net-"):]
+                if nslug and nslug not in active_slugs:
+                    rm_net = _run([DOCKER_BIN, "network", "rm", net_name], timeout=15)
+                    if rm_net["ok"]:
+                        removed_nets.append(net_name)
+    return {"removed": removed, "failed": failed, "removed_networks": removed_nets}
 
 
 # Terminal PTY session management
@@ -122,14 +323,7 @@ def _cleanup_setup_runs() -> None:
 
 
 def ensure_container_terminal_env(instance: str) -> None:
-    """Memastikan environment terminal interaktif di container Hermes lengkap:
-    - /etc/profile.d/hermes.sh agar login shell (bash -l) mewarisi PATH dan variabel Hermes
-    - Symlink /usr/local/bin/hermes -> /opt/hermes/bin/hermes
-    - Symlink /usr/local/bin/python -> /opt/hermes/.venv/bin/python
-    - Symlink /usr/local/bin/pip -> /opt/hermes/.venv/bin/pip
-    - sudo wrapper (exec "$@") jika sudo belum ada
-    - /root/.bashrc memuat PATH lengkap dan prompt root yang informatif
-    """
+    """Memastikan environment terminal interaktif di container Hermes lengkap."""
     try:
         if not ps_one(instance, "hermes"):
             return
@@ -188,21 +382,21 @@ def start_instance_terminal(instance: str) -> str:
     validate_slug(instance)
     if not ps_one(instance, "hermes"):
         raise RuntimeError("Container Hermes tidak sedang berjalan")
+    if not _HAS_PTY or pty is None:
+        raise RuntimeError("Fitur PTY Terminal interaktif berbasis Linux/Unix belum didukung di native Windows host. Gunakan terminal CLI langsung via 'docker exec'.")
     with _setup_lock:
         _cleanup_setup_runs()
         for run_id, run in _setup_runs.items():
             if run["instance"] == instance and run["process"].poll() is None:
                 return run_id
-        
-        # Pastikan environment terminal di dalam container siap
+
         ensure_container_terminal_env(instance)
 
         fd, child_fd = pty.openpty()
-        
-        # Set default window size (80 cols x 24 rows)
         try:
-            winsize = struct.pack("HHHH", 24, 80, 0, 0)
-            fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+            if fcntl and termios:
+                winsize = struct.pack("HHHH", 24, 80, 0, 0)
+                fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
         except Exception:
             pass
 
@@ -271,7 +465,7 @@ def resize_instance_terminal(run_id: str, rows: int, cols: int) -> None:
     """Mengubah ukuran geometri terminal PTY secara dinamis."""
     with _setup_lock:
         run = _setup_runs.get(run_id)
-        if not run:
+        if not run or not fcntl or not termios:
             return
         try:
             r = max(1, min(int(rows), 200))
@@ -329,11 +523,15 @@ write_model_setup = write_instance_terminal
 stop_model_setup = stop_instance_terminal
 
 
-
 def has_docker() -> bool:
-    return os_access() and shutil.which(DOCKER_BIN) is not None
+    return shutil.which(DOCKER_BIN) is not None or shutil.which("docker") is not None
+
+
+def has_image(image_name: str) -> bool:
+    """Mengecek apakah image docker tertentu sudah ada di mesin lokal."""
+    r = _run([DOCKER_BIN, "image", "inspect", image_name], timeout=15)
+    return r["ok"] and r["code"] == 0
 
 
 def os_access() -> bool:
-    import os
     return os.access(DOCKER_BIN, os.X_OK)

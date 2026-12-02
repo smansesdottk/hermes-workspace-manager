@@ -56,23 +56,44 @@
     <div class="kv" style="font-size:12px;margin-top:2px" id="active-provider-label">Provider: {{ d.current_model.provider }}</div>
   </div>
   <div class="btnrow" style="margin:0">
+    <button type="button" class="ghost" id="btn-probe-active-model" style="font-size:12.5px;color:#51d39b;border-color:rgba(16,185,129,.35)">🩺 Uji Koneksi</button>
     <button type="button" class="ghost" id="open-quick-model" style="color:var(--acc2);border-color:rgba(130,143,255,.3)">⚡ Pilih Model Cepat</button>
   </div>
 </div>
+<div id="probe-active-status" class="kv" style="font-size:12px;margin-top:8px" hidden></div>
 
 <!-- Quick Model Selector Modal/Box -->
 <div id="quick-model-box" hidden class="panelbox">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-    <h3>Pilih Model Cepat (9Router / Custom)</h3>
+    <h3>Pilih Model Cepat (Katalog Live 9Router)</h3>
     <button type="button" class="ghost" onclick="document.getElementById('quick-model-box').hidden=true" style="padding:4px 8px;font-size:12px">Tutup ✕</button>
   </div>
-  <p class="kv">Pilih dari model populer atau ketik model id yang tersedia di 9Router Anda.</p>
+  <p class="kv">Pilih dari preset populer, jelajahi seluruh katalog live dari 9Router Anda, atau ketik manual.</p>
   
   <div class="btnrow" style="margin-bottom:14px">
     <button type="button" class="ghost" onclick="setQuickModel('qd/qmodel_38max')" style="font-size:12px">qd/qmodel_38max</button>
     <button type="button" class="ghost" onclick="setQuickModel('alicode-intl/qwen3.5-plus')" style="font-size:12px">qwen3.5-plus</button>
     <button type="button" class="ghost" onclick="setQuickModel('oc/muse-spark-1.2-contributor-free')" style="font-size:12px">muse-spark (free)</button>
     <button type="button" class="ghost" onclick="setQuickModel('oc/hy3-free')" style="font-size:12px">hy3-free</button>
+  </div>
+
+  <!-- Katalog Model Dinamis dari 9Router -->
+  <div style="background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
+      <select id="catalog-provider-filter" style="padding:6px 10px;font-size:12px;background:#12151a;color:#f7f8f8;border:1px solid var(--line);border-radius:6px">
+        <option value="">Semua Provider</option>
+      </select>
+      <input id="catalog-model-search" placeholder="Cari model (misal: gemini, claude, qwen, deepseek)..." style="flex:1;min-width:180px;padding:6px 10px;font-size:12.5px">
+      <button type="button" class="ghost" id="btn-refresh-catalog" style="padding:5px 10px;font-size:12px">↻ Muat Ulang</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <select id="catalog-model-select" style="flex:1;min-width:220px;padding:7px 10px;font-size:12.5px;background:#12151a;color:#f7f8f8;border:1px solid var(--line);border-radius:6px">
+        <option value="">Memuat katalog model 9Router…</option>
+      </select>
+      <button type="button" class="ghost" id="btn-probe-selected" style="padding:6px 12px;font-size:12px">🩺 Uji</button>
+      <button type="button" id="btn-apply-catalog" style="padding:6px 14px;font-size:12.5px">Pasang</button>
+    </div>
+    <div id="catalog-meta" class="kv" style="font-size:11.5px;margin-top:6px"></div>
   </div>
 
   <form id="custom-model-form" class="row">
@@ -82,6 +103,14 @@
   <span id="quick-model-status" class="kv" style="display:block;margin-top:8px"></span>
 </div>
 </section>
+
+<!-- Telemetri AI & Kesehatan Provider 9Router (Stage 2) -->
+<details class="card" id="telemetry-card">
+  <summary class="logsum"><b>📈 Statistik Pemakaian AI &amp; Provider 9Router</b> <span id="telemetry-summary-badge" class="kv" style="font-size:12px;font-weight:normal;margin-left:8px">(Klik untuk lihat metrik)</span></summary>
+  <div id="telemetry-body" style="margin-top:14px">
+    <div class="kv" style="font-size:12.5px">Memuat statistik pemakaian…</div>
+  </div>
+</details>
 
 <section class="card"><h2>Channel pesan</h2><p class="kv">Status diperbarui dari gateway Hermes. Anda tidak perlu membuka terminal.</p><div id="channels" class="grid2">Memuat status channel…</div><div class="btnrow"><button type="button" class="ghost" id="restart-gateway">Restart gateway</button><span id="gateway-status" class="kv"></span></div></section>
 <section class="card"><h2>Hubungkan channel</h2><div class="grid2"><div class="connect-col"><h3>Telegram</h3><p class="kv"><b>Pilih satu cara saja:</b> QR <em>atau</em> token manual. Jangan lakukan keduanya.</p><div class="btnrow"><button class="ghost" type="button" onclick="begin('telegram')">Hubungkan dengan QR</button><a id="tg-link" class="svc-link" hidden target="_blank" rel="noopener">Buka Telegram ↗</a></div><details><summary>Gunakan token manual sebagai alternatif</summary><form method="post" action="{{url_for('telegram_manual',slug=inst.slug)}}" class="stackform"><input type="password" name="token" placeholder="Token BotFather" required><input name="allowed_user" inputmode="numeric" placeholder="ID Telegram Anda" required><button class="ghost">Simpan token &amp; restart gateway</button></form></details><div id="telegram-status" class="kv"></div></div><div class="connect-col"><h3>WhatsApp</h3>
@@ -107,8 +136,14 @@
 <details class="card chat-accordion" open>
   <summary class="logsum"><b>💬 Test Chat Model Aktif</b> <span id="chat-model-badge" class="kv" style="font-size:12.5px;font-weight:normal;margin-left:8px">({{ d.current_model.model }})</span></summary>
   <div class="chat-widget-box" style="margin-top:14px">
-    <div class="chat-header">
-      <span class="kv" style="font-size:12.5px">Uji respon model langsung dari dashboard</span>
+    <div class="chat-header" style="flex-wrap:wrap;gap:8px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="kv" style="font-size:12.5px">Mode Uji:</span>
+        <select id="chat-mode-select" style="padding:4px 8px;font-size:12px;background:#12151a;color:#f7f8f8;border:1px solid var(--line);border-radius:6px">
+          <option value="stream">⚡ Streaming Cepat (Model Murni)</option>
+          <option value="agent">🧠 Full Hermes Agent (SOUL + Memory + Tools)</option>
+        </select>
+      </div>
       <button type="button" class="ghost" id="clear-chat-btn" style="font-size:11.5px;padding:4px 10px">🧹 Bersihkan Sesi Chat</button>
     </div>
     <div class="chat-history" id="chat-box">
@@ -223,8 +258,12 @@ function switchLogTarget(target){
 }
 
 async function refreshLiveState(){
+  if(document.hidden) return;
   try {
-    let s=await api(`/i/${slug}/links`);
+    let autoChk=document.getElementById('auto-log-chk');
+    let logsCard=document.getElementById('logs-card');
+    let wantLogs=(autoChk && autoChk.checked && logsCard && logsCard.open) ? '1' : '0';
+    let s=await api(`/i/${slug}/links?logs=${wantLogs}`);
     
     // 1. Update status badge
     let badge=document.getElementById('inst-status-badge');
@@ -277,9 +316,7 @@ async function refreshLiveState(){
     // 5. Update Live Logs jika auto-refresh aktif
     if(s.logs_hermes) latestLogs['hermes']=s.logs_hermes;
     if(s.logs_router) latestLogs['9router']=s.logs_router;
-    let autoChk=document.getElementById('auto-log-chk');
-    let logsCard=document.getElementById('logs-card');
-    if(autoChk && autoChk.checked && logsCard && logsCard.open){
+    if(wantLogs==='1'){
       let logEl=document.getElementById('live-logs');
       if(logEl) logEl.textContent=latestLogs[currentLogTarget]||'(Tidak ada log)';
     }
@@ -291,8 +328,149 @@ async function refreshLiveState(){
   } catch(e){}
 }
 
-setInterval(refreshLiveState, 4000);
+setInterval(refreshLiveState, 6000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) refreshLiveState(); });
 refreshLiveState();
+
+let logsCardEl=document.getElementById('logs-card');
+if(logsCardEl){
+  logsCardEl.addEventListener('toggle', ()=>{ if(logsCardEl.open) refreshLiveState(); });
+}
+
+// Probe Koneksi Model Aktif
+const probeActiveBtn=document.getElementById('btn-probe-active-model');
+const probeActiveStatus=document.getElementById('probe-active-status');
+async function probeModel(modelName, targetEl){
+  if(!targetEl) return;
+  targetEl.hidden=false;
+  targetEl.style.color='var(--dim)';
+  targetEl.textContent=`Menguji koneksi ke ${modelName||'model aktif'}…`;
+  try{
+    let r=await api(`/i/${slug}/models/probe`,{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({model:modelName||''})
+    });
+    targetEl.style.color='var(--ok)';
+    targetEl.textContent=`✓ Model ${r.model} sehat & merespons (${r.latency_ms} ms)`;
+  }catch(err){
+    targetEl.style.color='var(--err)';
+    targetEl.textContent=`✗ Probe gagal: ${err.message}`;
+  }
+}
+if(probeActiveBtn){
+  probeActiveBtn.onclick=()=>probeModel('', probeActiveStatus);
+}
+
+// Katalog Live Model 9Router
+let catalogModels=[];
+const provFilterEl=document.getElementById('catalog-provider-filter');
+const modelSearchEl=document.getElementById('catalog-model-search');
+const modelSelectEl=document.getElementById('catalog-model-select');
+const catalogMetaEl=document.getElementById('catalog-meta');
+
+function renderCatalogOptions(){
+  if(!modelSelectEl) return;
+  let prov=(provFilterEl?.value||'').trim();
+  let q=(modelSearchEl?.value||'').trim().toLowerCase();
+  let filtered=catalogModels.filter(m=>{
+    if(prov && !m.startsWith(prov+'/') && !(prov==='lainnya' && !m.includes('/'))) return false;
+    if(q && !m.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if(!filtered.length){
+    modelSelectEl.innerHTML='<option value="">Tidak ada model yang cocok</option>';
+  } else {
+    modelSelectEl.innerHTML=filtered.slice(0, 300).map(m=>`<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
+  }
+  if(catalogMetaEl){
+    catalogMetaEl.textContent=`Menampilkan ${Math.min(filtered.length, 300)} dari ${filtered.length} model cocok (Total ${catalogModels.length} model tersedia di 9Router).`;
+  }
+}
+
+async function loadModelCatalog(force=false){
+  if(!modelSelectEl) return;
+  modelSelectEl.innerHTML='<option value="">Memuat katalog dari 9Router…</option>';
+  try{
+    let res=await api(`/i/${slug}/models/catalog${force?'?refresh=1':''}`);
+    if(!res.ok) throw Error(res.error||'Gagal memuat katalog');
+    catalogModels=res.models||[];
+    if(provFilterEl){
+      let prev=provFilterEl.value;
+      let provs=Object.keys(res.grouped||{}).sort();
+      provFilterEl.innerHTML='<option value="">Semua Provider ('+catalogModels.length+')</option>'+
+        provs.map(p=>`<option value="${escapeHtml(p)}">${escapeHtml(p)} (${res.grouped[p].length})</option>`).join('');
+      if(prev) provFilterEl.value=prev;
+    }
+    renderCatalogOptions();
+  }catch(e){
+    modelSelectEl.innerHTML='<option value="">Katalog 9Router tidak tersedia</option>';
+    if(catalogMetaEl) catalogMetaEl.textContent=e.message;
+  }
+}
+
+if(provFilterEl) provFilterEl.onchange=renderCatalogOptions;
+if(modelSearchEl) modelSearchEl.oninput=renderCatalogOptions;
+document.getElementById('btn-refresh-catalog')?.addEventListener('click', ()=>loadModelCatalog(true));
+document.getElementById('btn-apply-catalog')?.addEventListener('click', ()=>{
+  let val=modelSelectEl?.value;
+  if(val) setQuickModel(val);
+});
+document.getElementById('btn-probe-selected')?.addEventListener('click', ()=>{
+  let val=modelSelectEl?.value;
+  if(val) probeModel(val, quickModelStatus);
+});
+
+// Telemetri AI Loader
+const telemetryCard=document.getElementById('telemetry-card');
+const telemetryBody=document.getElementById('telemetry-body');
+const telemetryBadge=document.getElementById('telemetry-summary-badge');
+let telemetryLoaded=false;
+async function loadTelemetry(){
+  if(!telemetryBody) return;
+  try{
+    let t=await api(`/i/${slug}/telemetry`);
+    if(telemetryBadge){
+      telemetryBadge.textContent=`(${t.sessions_total} sesi · ${(t.input_tokens+t.output_tokens).toLocaleString('id-ID')} token · ${t.router_total_connections} koneksi aktif)`;
+    }
+    let provHtml=(t.router_providers||[]).length
+      ? t.router_providers.map(p=>`<span class="badge ${p.active>0?'b-run':'b-stop'}" style="font-size:11.5px;margin:2px">${escapeHtml(p.provider)}: ${p.active}/${p.total} aktif</span>`).join(' ')
+      : '<span class="kv">Belum ada provider tersambung di 9Router.</span>';
+    let topHtml=(t.top_models||[]).length
+      ? t.top_models.map(m=>`<code style="font-size:11.5px;margin-right:6px">${escapeHtml(m.model)} (${m.count}x)</code>`).join('')
+      : '<span class="kv">Belum ada riwayat sesi.</span>';
+    telemetryBody.innerHTML=`
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px">
+        <div style="background:rgba(255,255,255,.025);border:1px solid var(--line);border-radius:8px;padding:10px 12px">
+          <div class="kv" style="font-size:11px">Total Sesi Chat</div>
+          <b style="font-size:18px;color:#fff">${t.sessions_total}</b>
+          <div class="kv" style="font-size:11px">${t.sessions_active} aktif</div>
+        </div>
+        <div style="background:rgba(255,255,255,.025);border:1px solid var(--line);border-radius:8px;padding:10px 12px">
+          <div class="kv" style="font-size:11px">Total Pesan &amp; Tool</div>
+          <b style="font-size:18px;color:#fff">${t.messages_total.toLocaleString('id-ID')}</b>
+          <div class="kv" style="font-size:11px">${t.tool_calls.toLocaleString('id-ID')} tool calls</div>
+        </div>
+        <div style="background:rgba(255,255,255,.025);border:1px solid var(--line);border-radius:8px;padding:10px 12px">
+          <div class="kv" style="font-size:11px">Token Masuk (Input)</div>
+          <b style="font-size:18px;color:var(--acc2)">${t.input_tokens.toLocaleString('id-ID')}</b>
+        </div>
+        <div style="background:rgba(255,255,255,.025);border:1px solid var(--line);border-radius:8px;padding:10px 12px">
+          <div class="kv" style="font-size:11px">Token Keluar (Output)</div>
+          <b style="font-size:18px;color:#51d39b">${t.output_tokens.toLocaleString('id-ID')}</b>
+        </div>
+      </div>
+      <div style="margin-bottom:10px"><span class="kv" style="font-size:12px">Kesehatan Provider 9Router:</span><div style="margin-top:4px">${provHtml}</div></div>
+      <div><span class="kv" style="font-size:12px">Model Paling Sering Dipakai:</span><div style="margin-top:4px">${topHtml}</div></div>
+    `;
+    telemetryLoaded=true;
+  }catch(e){
+    telemetryBody.textContent='Gagal memuat statistik: '+e.message;
+  }
+}
+if(telemetryCard){
+  telemetryCard.addEventListener('toggle', ()=>{ if(telemetryCard.open) loadTelemetry(); });
+}
 
 // Quick Model Selector
 const openQuickModelBtn=document.getElementById('open-quick-model');
@@ -304,24 +482,28 @@ const quickModelStatus=document.getElementById('quick-model-status');
 if(openQuickModelBtn && quickModelBox){
   openQuickModelBtn.onclick=()=>{
     quickModelBox.hidden=!quickModelBox.hidden;
-    if(!quickModelBox.hidden && customModelInput) customModelInput.focus();
+    if(!quickModelBox.hidden){
+      if(!catalogModels.length) loadModelCatalog(false);
+      if(customModelInput) customModelInput.focus();
+    }
   };
 }
 
 async function setQuickModel(modelName){
   if(!modelName) return;
-  if(quickModelStatus) quickModelStatus.textContent=`Menerapkan model ${modelName}…`;
+  if(quickModelStatus){ quickModelStatus.style.color='var(--dim)'; quickModelStatus.textContent=`Menerapkan model ${modelName}…`; }
   try {
     let r=await api(`/i/${slug}/models/quick-set`,{
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({model:modelName})
     });
-    if(quickModelStatus) quickModelStatus.textContent=`✓ Berhasil memasang model ${modelName}!`;
+    let syncInfo=r.sessions_synced ? ` (${r.sessions_synced} sesi aktif disinkronkan)` : '';
+    if(quickModelStatus){ quickModelStatus.style.color='var(--ok)'; quickModelStatus.textContent=`✓ Berhasil memasang model ${modelName}${syncInfo}!`; }
     refreshLiveState();
     setTimeout(()=>{ if(quickModelBox) quickModelBox.hidden=true; if(quickModelStatus) quickModelStatus.textContent=''; }, 1500);
   } catch(e) {
-    if(quickModelStatus) quickModelStatus.textContent=`Gagal: ${e.message}`;
+    if(quickModelStatus){ quickModelStatus.style.color='var(--err)'; quickModelStatus.textContent=`Gagal: ${e.message}`; }
   }
 }
 
@@ -496,6 +678,7 @@ if(clearChatBtn){
 async function sendChatMessage(){
   let msg=(chatInput.value||'').trim();
   if(!msg)return;
+  let mode=(document.getElementById('chat-mode-select')?.value)||'stream';
   chatInput.value='';
   chatInput.disabled=true;
   chatBtn.disabled=true;
@@ -512,23 +695,66 @@ async function sendChatMessage(){
   // Bot loading bubble
   let bDiv=document.createElement('div');
   bDiv.className='chat-msg chat-bot';
-  bDiv.innerHTML=`<div class="chat-sender">Asisten AI</div><div class="chat-bubble chat-loading">Sedang merespon...</div>`;
+  let senderLabel=mode==='agent'?'Hermes Agent (Full Sandbox)':'Asisten AI';
+  bDiv.innerHTML=`<div class="chat-sender">${senderLabel}</div><div class="chat-bubble chat-loading">${mode==='agent'?'Menjalankan agent & tools…':'Sedang merespon...'}</div>`;
   chatBox.appendChild(bDiv);
   chatBox.scrollTop=chatBox.scrollHeight;
+  let bubble=bDiv.querySelector('.chat-bubble');
   
   try{
-    let res=await api(`/i/${slug}/model/chat`,{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({messages:chatHistory})
-    });
-    let replyText=res.reply||'(Tidak ada balasan teks)';
-    chatHistory.push({role:'assistant',content:replyText});
-    let bubble=bDiv.querySelector('.chat-bubble');
-    bubble.className='chat-bubble';
-    bubble.innerHTML=renderMarkdown(replyText);
+    if(mode==='stream'){
+      let resp=await fetch(`/i/${slug}/model/chat/stream`,{
+        method:'POST',
+        headers:{'Content-Type':'application/json','X-CSRFToken':csrf},
+        body:JSON.stringify({messages:chatHistory})
+      });
+      if(!resp.ok){
+        let errTxt=await resp.text();
+        try{ let ej=JSON.parse(errTxt); throw Error(ej.error||`HTTP ${resp.status}`); }catch(_){ throw Error(`HTTP ${resp.status}`); }
+      }
+      const reader=resp.body.getReader();
+      const decoder=new TextDecoder();
+      let buf='', fullText='';
+      bubble.className='chat-bubble';
+      while(true){
+        const {value, done}=await reader.read();
+        if(done) break;
+        buf+=decoder.decode(value, {stream:true});
+        let lines=buf.split('\n');
+        buf=lines.pop()||'';
+        for(let ln of lines){
+          ln=ln.trim();
+          if(!ln.startsWith('data:')) continue;
+          let payloadStr=ln.slice(5).trim();
+          if(!payloadStr) continue;
+          try{
+            let ev=JSON.parse(payloadStr);
+            if(ev.error) throw Error(ev.error);
+            if(ev.delta){
+              fullText+=ev.delta;
+              bubble.innerHTML=renderMarkdown(fullText);
+              chatBox.scrollTop=chatBox.scrollHeight;
+            }
+          }catch(innerErr){
+            if(innerErr.message && !innerErr.message.includes('JSON')) throw innerErr;
+          }
+        }
+      }
+      let replyText=fullText||'(Tidak ada balasan teks)';
+      bubble.innerHTML=renderMarkdown(replyText);
+      chatHistory.push({role:'assistant',content:replyText});
+    } else {
+      let res=await api(`/i/${slug}/model/chat`,{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({messages:chatHistory, mode:'agent'})
+      });
+      let replyText=res.reply||'(Tidak ada balasan teks)';
+      chatHistory.push({role:'assistant',content:replyText});
+      bubble.className='chat-bubble';
+      bubble.innerHTML=renderMarkdown(replyText);
+    }
   }catch(err){
-    let bubble=bDiv.querySelector('.chat-bubble');
     bubble.className='chat-bubble chat-error';
     bubble.textContent='Error: '+(err.message||'Gagal mendapatkan respon dari model');
   }finally{

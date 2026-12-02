@@ -18,19 +18,161 @@
 </div>
 
 <div class="grid2">
-  <!-- Persona & System Prompt -->
+  <!-- Persona & System Prompt + Preset 1-Klik -->
   <section class="card">
     <h2>🧠 Persona &amp; Instruksi Khusus</h2>
     <p class="kv">Tentukan kepribadian, instruksi peran, atau gaya bahasa asisten Anda (tersimpan di <code>SOUL.md</code>).</p>
-    <form method="post" action="{{url_for('instance_update_soul',slug=inst.slug)}}" style="margin-top:14px">
-      <textarea name="soul" rows="7" placeholder="Contoh: Anda adalah asisten AI profesional yang ramah. Jawab selalu dalam bahasa Indonesia yang ringkas dan jelas." style="width:100%;font:inherit;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:12px;color:var(--tx);resize:vertical">{{ d.soul }}</textarea>
+    {% if soul_presets %}
+    <div style="margin-top:10px">
+      <div class="kv" style="font-size:11.5px;margin-bottom:6px">✨ Preset Template Siap Pakai (1-Klik):</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">
+        {% for p in soul_presets %}
+        <button type="button" class="ghost soul-preset-btn" data-content="{{ p.content|e }}" title="{{ p.desc }}" style="font-size:11.5px;padding:4px 9px">{{ p.title }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+    <form method="post" action="{{url_for('instance_update_soul',slug=inst.slug)}}" style="margin-top:12px">
+      <textarea id="soul-textarea" name="soul" rows="8" placeholder="Contoh: Anda adalah asisten AI profesional yang ramah. Jawab selalu dalam bahasa Indonesia yang ringkas dan jelas." style="width:100%;font:inherit;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:12px;color:var(--tx);resize:vertical">{{ d.soul }}</textarea>
       <div class="btnrow" style="margin-top:10px">
         <button>Simpan Persona</button>
       </div>
     </form>
   </section>
 
+  <!-- Long-Term Memory Editor -->
+  <section class="card">
+    <h2>💾 Long-Term Memory (MEMORY.md &amp; USER.md)</h2>
+    <p class="kv">Fakta jangka panjang yang selalu diingat asisten lintas percakapan di <code>/opt/data/memories/</code>.</p>
+    <div class="btnrow" style="margin-top:10px;margin-bottom:8px">
+      <button type="button" class="ghost mem-tab-btn" data-file="MEMORY.md" style="font-size:12px;padding:4px 10px;border-color:var(--acc2);color:var(--acc2)">MEMORY.md</button>
+      <button type="button" class="ghost mem-tab-btn" data-file="USER.md" style="font-size:12px;padding:4px 10px">USER.md</button>
+    </div>
+    <form method="post" action="{{ url_for('instance_update_memory', slug=inst.slug) }}">
+      <input type="hidden" name="filename" id="mem-filename-input" value="MEMORY.md">
+      <textarea name="content" id="mem-content-textarea" rows="8" placeholder="Catatan memory jangka panjang..." style="width:100%;font:12.5px/1.5 'JetBrains Mono',monospace;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:12px;color:var(--tx);resize:vertical">{{ memories['MEMORY.md'] if memories else '' }}</textarea>
+      <div class="btnrow" style="margin-top:10px">
+        <button>Simpan Memory</button>
+      </div>
+    </form>
+  </section>
 </div>
+
+<!-- GUI Manajer Skills -->
+<details class="card" style="margin-top:16px">
+  <summary class="logsum"><b>🧩 Manajer Skills Asisten</b> <span class="kv" style="font-size:12px;font-weight:normal;margin-left:6px">({{ skills|length if skills else 0 }} skill terpasang di <code>/opt/data/skills</code>)</span></summary>
+  <div class="grid2" style="margin-top:14px">
+    <div>
+      <h3 style="font-size:13.5px;margin-bottom:8px">Daftar Skills Terpasang</h3>
+      <div style="max-height:320px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;padding:8px;background:rgba(0,0,0,.25)">
+        {% if skills %}
+          {% for sk in skills %}
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 8px;border-bottom:1px solid var(--line)">
+            <div style="min-width:0">
+              <div style="font-size:12.5px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ sk.name }}</div>
+              <div class="kv" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ sk.rel_path }} · {{ sk.description[:60] }}</div>
+            </div>
+            <div style="display:flex;gap:5px;flex-shrink:0">
+              <button type="button" class="ghost skill-edit-btn" data-path="{{ sk.rel_path }}" data-name="{{ sk.name }}" data-cat="{{ sk.category }}" style="padding:3px 8px;font-size:11px">Edit</button>
+              <form method="post" action="{{ url_for('instance_skill_delete', slug=inst.slug) }}" onsubmit="return confirm('Hapus skill {{ sk.name }}?')" style="display:inline">
+                <input type="hidden" name="rel_path" value="{{ sk.rel_path }}">
+                <button class="danger" style="padding:3px 8px;font-size:11px">Hapus</button>
+              </form>
+            </div>
+          </div>
+          {% endfor %}
+        {% else %}
+          <div class="kv" style="padding:16px;text-align:center">Belum ada skill terpasang.</div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div>
+      <h3 style="font-size:13.5px;margin-bottom:8px">Buat / Edit Skill (<code>SKILL.md</code>)</h3>
+      <form method="post" action="{{ url_for('instance_skill_save', slug=inst.slug) }}" style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;gap:8px">
+          <input id="skill-name-input" name="skill_name" placeholder="Nama skill (misal: rekap-absen)" required style="flex:1;font-size:12.5px">
+          <input id="skill-cat-input" name="category" placeholder="Kategori (opsional)" style="width:140px;font-size:12.5px">
+        </div>
+        <textarea id="skill-content-textarea" name="content" rows="9" placeholder="---&#10;name: rekap-absen&#10;description: Gunakan saat membuat rekap absen harian.&#10;---&#10;&#10;# Instruksi Skill" required style="width:100%;font:12px/1.5 'JetBrains Mono',monospace;background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:8px;padding:10px;color:var(--tx);resize:vertical"></textarea>
+        <button>💾 Simpan Skill</button>
+      </form>
+    </div>
+  </div>
+</details>
+
+<!-- File Explorer Workspace (/opt/data/workspace) -->
+<details class="card" style="margin-top:16px">
+  <summary class="logsum"><b>📁 File Dokumen Workspace</b> <span class="kv" style="font-size:12px;font-weight:normal;margin-left:6px">({{ ws_files|length if ws_files else 0 }} file di <code>/opt/data/workspace/</code>)</span></summary>
+  <div style="margin-top:14px">
+    <form method="post" action="{{ url_for('instance_file_upload', slug=inst.slug) }}" enctype="multipart/form-data" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
+      <input type="file" name="workspace_file" required style="flex:1;min-width:220px;font-size:12.5px;padding:7px;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:6px">
+      <button style="padding:8px 14px">⬆️ Unggah ke Workspace</button>
+    </form>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Nama File</th><th>Ukuran</th><th>Diubah</th><th style="text-align:right">Aksi</th></tr></thead>
+        <tbody>
+          {% if ws_files %}
+            {% for wf in ws_files %}
+            <tr>
+              <td class="mono" style="font-size:12.5px">{{ wf.name }}</td>
+              <td class="mono" style="font-size:12px">{{ wf.size_kb }} KB</td>
+              <td class="kv" style="font-size:12px">{{ wf.mtime }}</td>
+              <td style="text-align:right;white-space:nowrap">
+                <a class="ghost" href="{{ url_for('instance_file_download', slug=inst.slug, filename=wf.name) }}" style="padding:3px 8px;font-size:11.5px">Unduh</a>
+                <form method="post" action="{{ url_for('instance_file_delete', slug=inst.slug, filename=wf.name) }}" onsubmit="return confirm('Hapus file {{ wf.name }}?')" style="display:inline;margin-left:4px">
+                  <button class="danger" style="padding:3px 8px;font-size:11.5px">Hapus</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            <tr><td colspan="4" class="empty">Belum ada file di <code>/opt/data/workspace/</code>. Unggah dokumen kerja (PDF/CSV/DOCX) agar langsung bisa dibaca oleh asisten Anda.</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</details>
+
+<!-- Snapshot & Rollback Otomatis (Stage 3) -->
+<details class="card" style="margin-top:16px">
+  <summary class="logsum"><b>🛡️ Snapshot &amp; Rollback Otomatis</b> <span class="kv" style="font-size:12px;font-weight:normal;margin-left:6px">({{ snapshots|length if snapshots else 0 }} snapshot tersimpan · maks 3 terbaru)</span></summary>
+  <div style="margin-top:14px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+      <p class="kv" style="margin:0;font-size:12.5px">Sistem otomatis membuat snapshot sebelum Update/Restore. Anda juga dapat membuat snapshot manual sebelum eksperimen konfigurasi.</p>
+      <form method="post" action="{{ url_for('instance_snapshot_create', slug=inst.slug) }}">
+        <button class="ghost" style="font-size:12px;padding:6px 12px">📸 Buat Snapshot Sekarang</button>
+      </form>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>File Snapshot</th><th>Pemicu</th><th>Ukuran</th><th>Waktu</th><th style="text-align:right">Aksi</th></tr></thead>
+        <tbody>
+          {% if snapshots %}
+            {% for sn in snapshots %}
+            <tr>
+              <td class="mono" style="font-size:12px">{{ sn.filename }}</td>
+              <td><span class="badge" style="font-size:11px">{{ sn.reason }}</span></td>
+              <td class="mono" style="font-size:12px">{{ sn.size_mb }} MB</td>
+              <td class="kv" style="font-size:12px">{{ sn.created_at }}</td>
+              <td style="text-align:right;white-space:nowrap">
+                <a class="ghost" href="{{ url_for('instance_snapshot_download', slug=inst.slug, filename=sn.filename) }}" style="padding:3px 8px;font-size:11.5px">Unduh</a>
+                <form method="post" action="{{ url_for('instance_snapshot_restore', slug=inst.slug, filename=sn.filename) }}" onsubmit="return confirm('Rollback data instance ke snapshot {{ sn.filename }}?')" style="display:inline;margin-left:4px">
+                  <button class="warnb" style="padding:3px 8px;font-size:11.5px">Rollback</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            <tr><td colspan="5" class="empty">Belum ada snapshot lokal.</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</details>
 
 <div class="grid2">
   <!-- Backup Data -->
@@ -71,5 +213,51 @@ async function api(path,opt={}){
   if(!r.ok) throw Error(x.error||x.detail||'Permintaan gagal');
   return x;
 }
+
+// Preset Persona 1-Klik
+document.querySelectorAll('.soul-preset-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    let ta=document.getElementById('soul-textarea');
+    if(ta){
+      ta.value=btn.dataset.content||'';
+      ta.focus();
+    }
+  });
+});
+
+// Memory Tab Switcher (MEMORY.md / USER.md)
+const memoryCache={{ (memories or {})|tojson }};
+document.querySelectorAll('.mem-tab-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    let f=btn.dataset.file;
+    let fnInput=document.getElementById('mem-filename-input');
+    let ta=document.getElementById('mem-content-textarea');
+    if(fnInput && ta){
+      memoryCache[fnInput.value]=ta.value;
+      fnInput.value=f;
+      ta.value=memoryCache[f]||'';
+    }
+    document.querySelectorAll('.mem-tab-btn').forEach(b=>{
+      b.style.borderColor=''; b.style.color='';
+    });
+    btn.style.borderColor='var(--acc2)'; btn.style.color='var(--acc2)';
+  });
+});
+
+// Skill Editor Loader
+document.querySelectorAll('.skill-edit-btn').forEach(btn=>{
+  btn.addEventListener('click', async ()=>{
+    let p=btn.dataset.path;
+    try{
+      let res=await api(`/i/${slug}/skills/read?path=${encodeURIComponent(p)}`);
+      document.getElementById('skill-name-input').value=btn.dataset.name||'';
+      document.getElementById('skill-cat-input').value=btn.dataset.cat||'';
+      document.getElementById('skill-content-textarea').value=res.content||'';
+      document.getElementById('skill-content-textarea').focus();
+    }catch(e){
+      alert('Gagal memuat skill: '+e.message);
+    }
+  });
+});
 </script>
 {% endblock %}

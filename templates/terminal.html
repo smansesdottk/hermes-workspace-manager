@@ -72,7 +72,8 @@
   const statusBadge = document.getElementById('term-status-badge');
 
   let currentRunId = '';
-  let pollInterval = null;
+  let pollTimer = null;
+  let pollDelayMs = 120;
   let term = null;
   let fitAddon = null;
 
@@ -132,10 +133,19 @@
     // Input keyboard langsung diteruskan ke PTY stream
     term.onData(data => {
       if(!currentRunId) return;
+      pollDelayMs = 80;
+      schedulePoll(40);
       apiPost(`/i/${slug}/terminal/write/${currentRunId}`, {input: data});
     });
 
     term.focus();
+  }
+
+  function schedulePoll(customDelay){
+    clearTimeout(pollTimer);
+    if(!currentRunId) return;
+    if(document.hidden) return;
+    pollTimer = setTimeout(pollTerminalOutput, customDelay !== undefined ? customDelay : pollDelayMs);
   }
 
   async function startTerminalSession(){
@@ -147,12 +157,12 @@
       let res = await apiPost(`/i/${slug}/terminal/session`);
       if(res.ok && res.id){
         currentRunId = res.id;
+        pollDelayMs = 80;
         if(statusBadge) {
           statusBadge.textContent = 'connected';
           statusBadge.className = 'badge b-run';
         }
-        clearInterval(pollInterval);
-        pollInterval = setInterval(pollTerminalOutput, 150);
+        clearTimeout(pollTimer);
         pollTerminalOutput();
         sendResize();
       } else {
@@ -169,18 +179,33 @@
     if(!currentRunId) return;
     try {
       let r = await fetch(`/i/${slug}/terminal/read/${currentRunId}`);
-      if(!r.ok) return;
+      if(!r.ok) { schedulePoll(1000); return; }
       let data = await r.json();
       if(data.output && term){
         term.write(data.output);
+        pollDelayMs = 80; // output aktif -> respon instan
+      } else {
+        pollDelayMs = Math.min(800, Math.round(pollDelayMs * 1.35)); // idle -> hemat request
       }
       if(data.done){
-        clearInterval(pollInterval);
+        clearTimeout(pollTimer);
         currentRunId = '';
         if(statusBadge) { statusBadge.textContent = 'closed'; statusBadge.className = 'badge b-stop'; }
+        return;
       }
-    } catch(e){}
+      schedulePoll();
+    } catch(e){
+      pollDelayMs = 1000;
+      schedulePoll();
+    }
   }
+
+  document.addEventListener('visibilitychange', ()=>{
+    if(!document.hidden && currentRunId){
+      pollDelayMs = 80;
+      schedulePoll(0);
+    }
+  });
 
   function sendResize(){
     if(!currentRunId || !term) return;
@@ -211,7 +236,7 @@
       if(currentRunId){
         try { await apiPost(`/i/${slug}/terminal/stop/${currentRunId}`); } catch(e){}
       }
-      clearInterval(pollInterval);
+      clearTimeout(pollTimer);
       currentRunId = '';
       if(term) term.reset();
       startTerminalSession();

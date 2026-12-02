@@ -17,6 +17,27 @@
 {% endif %}
 
 {% if me.role == 'admin' %}
+{% if host_health %}
+<div class="card" style="padding:14px 18px;margin-bottom:16px">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+    <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:12.5px">
+      <span>🖥️ <b>Server Host:</b></span>
+      <span>Load 1m: <b class="mono" style="color:var(--acc2)">{{ host_health.load_1m }}</b></span>
+      <span>RAM: <b class="mono" style="color:{{ 'var(--err)' if host_health.ram_pct >= 88 else ('var(--warn)' if host_health.ram_pct >= 75 else 'var(--ok)') }}">{{ host_health.ram_used_gb }} / {{ host_health.ram_total_gb }} GB ({{ host_health.ram_pct }}%)</b></span>
+      {% if host_health.swap_total_gb > 0 %}<span>Swap: <b class="mono">{{ host_health.swap_used_gb }} / {{ host_health.swap_total_gb }} GB</b></span>{% endif %}
+      <span>Disk: <b class="mono">{{ host_health.disk_used_gb }} / {{ host_health.disk_total_gb }} GB ({{ host_health.disk_pct }}%)</b></span>
+      <span>Containers: <b class="mono">{{ host_health.running_containers }} aktif</b></span>
+      {% if host_health.caddy_ok %}<span>Ingress Caddy: <span class="badge b-run" style="font-size:10.5px">online</span></span>{% endif %}
+    </div>
+    {% if host_health.orphans %}
+    <form method="post" action="{{ url_for('admin_cleanup_orphans') }}" onsubmit="return confirm('Hapus {{ host_health.orphans|length }} container yatim yang tidak terdaftar di DB panel?')">
+      <button class="warnb" style="padding:5px 11px;font-size:11.5px">🧹 Bersihkan {{ host_health.orphans|length }} Container Yatim</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px">
     <h2 style="margin:0">Instance Aktif &amp; Masa Berlangganan</h2>
@@ -46,6 +67,9 @@
           <td>
             <a class="slug" href="{{url_for('instance_page',slug=i.slug)}}"><b>{{i.slug}}</b></a>
             <div class="mono" style="font-size:11px;color:var(--dim)">:{{i.hermes_port}} / :{{i.router_port}}</div>
+            {% if i.hermes_url %}
+            <div style="font-size:11px;margin-top:2px"><a href="{{ i.hermes_url }}" target="_blank" rel="noopener" style="color:var(--acc2)">{{ i.hermes_url|replace('https://','') }} ↗</a></div>
+            {% endif %}
           </td>
           <td><b>{{i.username}}</b></td>
           <td>
@@ -212,6 +236,71 @@
     </div>
   </div>
 </div>
+
+<!-- Manajemen Permintaan Akses dari Landing Page (Onboarding Queue) -->
+<details class="card" style="margin-top:18px" {{ 'open' if requests_queue and (requests_queue|selectattr('status','equalto','pending')|list|length > 0) else '' }}>
+  <summary class="logsum">
+    <b>📩 Antrean Permintaan Workspace</b>
+    {% set pending_reqs = (requests_queue|selectattr('status','equalto','pending')|list|length) if requests_queue else 0 %}
+    {% if pending_reqs > 0 %}
+      <span class="badge b-part" style="font-size:11px;margin-left:8px">{{ pending_reqs }} menunggu tinjauan</span>
+    {% else %}
+      <span class="kv" style="font-size:12px;margin-left:8px">(Tidak ada permintaan baru)</span>
+    {% endif %}
+  </summary>
+  <div class="tablewrap" style="margin-top:14px">
+    <table>
+      <thead>
+        <tr>
+          <th>Pemohon &amp; Kontak</th>
+          <th>Workspace Diminta</th>
+          <th>Paket</th>
+          <th>Catatan</th>
+          <th>Status</th>
+          <th style="text-align:right">Keputusan Admin</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for req in requests_queue %}
+        <tr>
+          <td>
+            <b>{{ req.name }}</b>
+            <div class="mono" style="font-size:11.5px;color:var(--acc2)">{{ req.contact }}</div>
+            <div class="kv" style="font-size:11px">{{ req.created_label }}</div>
+          </td>
+          <td><code style="font-size:12.5px">{{ req.desired_slug }}</code></td>
+          <td><span class="badge" style="font-size:11px">{{ req.plan_id }}</span></td>
+          <td class="kv" style="font-size:12px;max-width:220px">{{ req.notes or '—' }}</td>
+          <td>
+            <span class="badge {{ 'b-part' if req.status=='pending' else ('b-run' if req.status=='approved' else 'b-err') }}" style="font-size:11px">{{ req.status }}</span>
+            {% if req.review_note %}<div class="kv" style="font-size:11px;margin-top:3px">{{ req.review_note }}</div>{% endif %}
+          </td>
+          <td style="text-align:right;white-space:nowrap">
+            {% if req.status == 'pending' %}
+            <form method="post" action="{{ url_for('admin_approve_request', req_id=req.id) }}" style="display:inline-flex;gap:4px;align-items:center">
+              <select name="plan" style="padding:4px 6px;font-size:11px;background:#12151a;color:#f7f8f8">
+                <option value="7d">Trial 7d</option>
+                <option value="1m" selected>1 Bulan</option>
+                <option value="3m">3 Bulan</option>
+                <option value="1y">1 Tahun</option>
+                <option value="lifetime">Lifetime</option>
+              </select>
+              <button class="ghost" style="padding:4px 9px;font-size:11.5px;color:var(--ok);border-color:rgba(16,185,129,.35)">✓ Setujui &amp; Buat</button>
+            </form>
+            <form method="post" action="{{ url_for('admin_reject_request', req_id=req.id) }}" style="display:inline;margin-left:4px" onsubmit="return confirm('Tolak permintaan dari {{ req.name }}?')">
+              <button class="danger" style="padding:4px 9px;font-size:11.5px">Tolak</button>
+            </form>
+            {% else %}
+              <span class="kv" style="font-size:11.5px">Diproses oleh {{ req.reviewed_by or 'admin' }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        {% if not requests_queue %}<tr><td colspan="6" class="empty">Belum ada pengajuan workspace dari landing page.</td></tr>{% endif %}
+      </tbody>
+    </table>
+  </div>
+</details>
 
 <!-- Manajemen Konfigurasi Paket Berlangganan (Pricing) -->
 <details class="card" style="margin-top:18px" open>

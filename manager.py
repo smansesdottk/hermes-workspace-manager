@@ -23,8 +23,23 @@ import docker_ops
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTANCES_DIR = os.path.join(BASE_DIR, "instances")
 DB_PATH = os.path.join(BASE_DIR, "panel.db")
-HERMES_IMAGE = os.environ.get("DM_HERMES_IMAGE", "local/hermes-agent-dockerman:latest")
-ROUTER_IMAGE = os.environ.get("DM_ROUTER_IMAGE", "decolua/9router:latest")
+
+
+def _resolve_default_hermes_image() -> str:
+    env_img = os.environ.get("DM_HERMES_IMAGE")
+    if env_img:
+        return env_img
+    if docker_ops.has_image("local/hermes-agent-dockerman:latest"):
+        return "local/hermes-agent-dockerman:latest"
+    return "nousresearch/hermes-agent:latest"
+
+
+def _resolve_default_router_image() -> str:
+    return os.environ.get("DM_ROUTER_IMAGE", "decolua/9router:latest")
+
+
+HERMES_IMAGE = _resolve_default_hermes_image()
+ROUTER_IMAGE = _resolve_default_router_image()
 DEFAULT_LIMITS = ("1.00", "1500m", "8G")  # CPU, RAM, writable layer
 # Batas atas pemindaian port berpasangan (hermes, router).
 PORT_SCAN_CEILING = 29998
@@ -143,6 +158,19 @@ CREATE TABLE IF NOT EXISTS pricing_plans(
   features_json TEXT NOT NULL DEFAULT '[]',
   order_num INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS instance_requests(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  contact TEXT NOT NULL,
+  desired_slug TEXT NOT NULL,
+  plan_id TEXT NOT NULL DEFAULT 'starter',
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+  created_at TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL DEFAULT '',
+  reviewed_by TEXT NOT NULL DEFAULT '',
+  review_note TEXT NOT NULL DEFAULT ''
+);
 """
         )
         # Inisialisasi default 3 paket jika tabel kosong
@@ -217,6 +245,15 @@ CREATE TABLE IF NOT EXISTS pricing_plans(
                 default_plans
             )
 
+        # Buat akun admin default pada instalasi baru (non-pytest)
+        user_count = c.execute("SELECT COUNT(*) as count FROM users").fetchone()["count"]
+        if user_count == 0 and not os.environ.get("PYTEST_CURRENT_TEST"):
+            from werkzeug.security import generate_password_hash
+            c.execute(
+                "INSERT INTO users (username, password_hash, role, is_active, created_at) VALUES (?, ?, 'admin', 1, ?)",
+                ("admin", generate_password_hash("admin123"), now()),
+            )
+            print("\n [INFO] Akun Administrator Default Dibuat: admin / admin123 (segera ganti setelah login)\n")
 
         # Migrasi ringan untuk database yang dibuat sebelum kolom tunnel/plan ada.
         columns = {r["name"] for r in c.execute("PRAGMA table_info(instances)")}
@@ -835,6 +872,7 @@ def instance_action(slug: str, action: str) -> dict:
         raise ValueError("aksi tidak valid")
     with db() as c:
         c.execute("UPDATE instances SET status=? WHERE slug=?", (new_status, slug))
+    docker_ops.invalidate_instance_cache(slug)
     r = dict(r) if isinstance(r, dict) else {"ok": bool(r)}
     r["status"] = new_status
     return r
@@ -869,6 +907,13 @@ def update_instance_containers(slug: str) -> dict:
     except Exception:
         pass
 
+    # 0. Buat auto-snapshot sebelum recreate container agar aman untuk rollback
+    try:
+        if os.path.isdir(os.path.join(d, "hermes-data")):
+            create_instance_snapshot(slug, reason="pre-update")
+    except Exception:
+        pass
+
     # 1. Hentikan dan recreate container via compose (down lalu up -d)
     docker_ops.compose(d, "down", timeout=180)
     r = docker_ops.compose(d, "up", "-d", timeout=300)
@@ -881,6 +926,7 @@ def update_instance_containers(slug: str) -> dict:
     new_status = _real_status(slug) if r["ok"] else "error"
     with db() as c:
         c.execute("UPDATE instances SET status=? WHERE slug=?", (new_status, slug))
+    docker_ops.invalidate_instance_cache(slug)
     return {"ok": r["ok"], "status": new_status, "slug": slug, "error": r.get("err")}
 
 
@@ -941,14 +987,20 @@ def _inspect_image_id(target: str, is_container: bool = False) -> str:
 
 
 def get_git_upstream_version() -> dict:
-    """Mengambil commit terbaru dari git lokal dan remote upstream."""
+    """Mengambil commit terbaru dari git lokal (jika ada) atau docker inspect pada Windows/standalone."""
     hermes_repo_dir = "/home/malik/docker-ai-stack/hermes-agent"
     local_commit = "unknown"
-    local_time = ""
     if os.path.exists(hermes_repo_dir):
         r = docker_ops._run(["git", "-C", hermes_repo_dir, "log", "-1", "--format=%h - %s (%ci)"])
         if r["ok"] and r["out"].strip():
             local_commit = r["out"].strip()
+    else:
+        h_inspect = _inspect_image_id(HERMES_IMAGE, is_container=False)
+        if h_inspect:
+            parts = h_inspect.split()
+            sha = parts[0][:19] if parts else ""
+            created = parts[-1][:16].replace("T", " ") if len(parts) >= 2 else ""
+            local_commit = f"Docker Image ({sha}) {created}"
 
     # Remote check via API Github (timeout cepat 3 detik)
     remote_commit = "sama dengan lokal"
@@ -1027,35 +1079,38 @@ def trigger_hermes_seed_rebuild_async() -> dict:
     def _worker():
         hermes_repo_dir = "/home/malik/docker-ai-stack/hermes-agent"
         try:
-            # 1. Fetch & reset git ke upstream terbaru secara bersih
-            with _seed_build_lock:
-                _seed_build_state["message"] = "Menarik commit terbaru dari git upstream..."
-            r_fetch = docker_ops._run(["git", "-C", hermes_repo_dir, "fetch", "origin", "main"], timeout=180)
-            if not r_fetch.get("ok"):
-                raise RuntimeError(f"Gagal git fetch upstream: {r_fetch.get('err') or r_fetch.get('out')}")
-            r_reset = docker_ops._run(["git", "-C", hermes_repo_dir, "reset", "--hard", "origin/main"], timeout=60)
-            if not r_reset.get("ok"):
-                raise RuntimeError(f"Gagal git reset upstream: {r_reset.get('err') or r_reset.get('out')}")
+            if os.path.exists(hermes_repo_dir):
+                with _seed_build_lock:
+                    _seed_build_state["message"] = "Menarik commit terbaru dari git upstream..."
+                r_fetch = docker_ops._run(["git", "-C", hermes_repo_dir, "fetch", "origin", "main"], timeout=180)
+                if not r_fetch.get("ok"):
+                    raise RuntimeError(f"Gagal git fetch upstream: {r_fetch.get('err') or r_fetch.get('out')}")
+                r_reset = docker_ops._run(["git", "-C", hermes_repo_dir, "reset", "--hard", "origin/main"], timeout=60)
+                if not r_reset.get("ok"):
+                    raise RuntimeError(f"Gagal git reset upstream: {r_reset.get('err') or r_reset.get('out')}")
 
-            # 2. Patch octal chmod & inject antigravity/agy & HERMES_PYTHON
-            df_path = os.path.join(hermes_repo_dir, "Dockerfile")
-            if os.path.exists(df_path):
-                with open(df_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-                if "--chmod=a+rX,go-w" in content:
-                    content = content.replace("--chmod=a+rX,go-w", "--chmod=0755")
-                if "local/hermes-agent-isolated:latest" not in content and "FROM python_deps AS runtime" in content:
-                    content = content.replace(
-                        "FROM python_deps AS runtime\n",
-                        "FROM python_deps AS runtime\nENV HERMES_PYTHON=/opt/hermes/.venv/bin/python\nCOPY --from=local/hermes-agent-isolated:latest /usr/local/bin/antigravity /usr/local/bin/antigravity\nRUN chmod 0755 /usr/local/bin/antigravity && ln -sf /usr/local/bin/antigravity /usr/local/bin/agy\n"
-                    )
-                with open(df_path, "w", encoding="utf-8") as f:
-                    f.write(content)
+                df_path = os.path.join(hermes_repo_dir, "Dockerfile")
+                if os.path.exists(df_path):
+                    with open(df_path, "r", encoding="utf-8") as f:
+                        content = f.read()
+                    if "--chmod=a+rX,go-w" in content:
+                        content = content.replace("--chmod=a+rX,go-w", "--chmod=0755")
+                    if "local/hermes-agent-isolated:latest" not in content and "FROM python_deps AS runtime" in content:
+                        content = content.replace(
+                            "FROM python_deps AS runtime\n",
+                            "FROM python_deps AS runtime\nENV HERMES_PYTHON=/opt/hermes/.venv/bin/python\nCOPY --from=local/hermes-agent-isolated:latest /usr/local/bin/antigravity /usr/local/bin/antigravity\nRUN chmod 0755 /usr/local/bin/antigravity && ln -sf /usr/local/bin/antigravity /usr/local/bin/agy\n"
+                        )
+                    with open(df_path, "w", encoding="utf-8") as f:
+                        f.write(content)
 
-            # 3. Rebuild Docker image
-            with _seed_build_lock:
-                _seed_build_state["message"] = "Me-rebuild Docker image bibit Hermes..."
-            res = docker_ops._run([docker_ops.DOCKER_BIN, "build", "-t", HERMES_IMAGE, hermes_repo_dir], timeout=1200)
+                with _seed_build_lock:
+                    _seed_build_state["message"] = "Me-rebuild Docker image bibit Hermes..."
+                res = docker_ops._run([docker_ops.DOCKER_BIN, "build", "-t", HERMES_IMAGE, hermes_repo_dir], timeout=1200)
+            else:
+                with _seed_build_lock:
+                    _seed_build_state["message"] = f"Menarik image resmi {HERMES_IMAGE} dari Docker Hub..."
+                res = docker_ops._run([docker_ops.DOCKER_BIN, "pull", HERMES_IMAGE], timeout=900)
+
             with _seed_build_lock:
                 _seed_build_state["running"] = False
                 _seed_build_state["finished_at"] = now()
@@ -1116,6 +1171,7 @@ def destroy_instance(slug: str, wipe_data: bool) -> dict:
                 raise
             time.sleep(0.5)
 
+    docker_ops.invalidate_instance_cache(slug)
     return r
 
 
@@ -1408,4 +1464,810 @@ def test_chat_instance(slug: str, messages: list[dict] | str) -> dict:
             "model": model_name,
             "error": f"Gagal menghubungi model gateway: {e}",
         }
+
+
+# ---------------- Stage 1: Dynamic Model Catalog, Probe, Session Sync, Orphan Cleanup ----------------
+
+_MODELS_CATALOG_CACHE: dict[str, tuple[float, dict]] = {}
+_MODELS_CATALOG_LOCK = threading.Lock()
+_MODELS_CATALOG_TTL_SEC = 20.0
+
+
+def _read_router_api_key(slug: str) -> str:
+    env_path = os.path.join(instance_dir(slug), "hermes-data", ".env")
+    if not os.path.exists(env_path):
+        return ""
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("HERMES_CUSTOM_9ROUTER_20128_API_KEY="):
+                    return line.strip().split("=", 1)[1].strip("\"'")
+    except OSError:
+        pass
+    return ""
+
+
+def get_router_models_catalog(slug: str, force_refresh: bool = False) -> dict:
+    """Ambil daftar model aktif dari 9Router instance dan kelompokkan per provider."""
+    inst = get_instance_by_slug(slug)
+    if not inst:
+        return {"ok": False, "models": [], "grouped": {}, "total": 0, "error": "Instance tidak ditemukan"}
+    now_ts = time.monotonic()
+    if not force_refresh:
+        with _MODELS_CATALOG_LOCK:
+            cached = _MODELS_CATALOG_CACHE.get(slug)
+            if cached and (now_ts - cached[0]) < _MODELS_CATALOG_TTL_SEC:
+                return cached[1]
+
+    api_key = _read_router_api_key(slug)
+    if not api_key:
+        return {"ok": False, "models": [], "grouped": {}, "total": 0, "error": "API key 9Router belum tersedia"}
+
+    url = f"http://127.0.0.1:{inst['router_port']}/v1/models"
+    try:
+        res = requests.get(url, headers={"Authorization": f"Bearer {api_key}"}, timeout=15)
+        if not res.ok:
+            return {"ok": False, "models": [], "grouped": {}, "total": 0, "error": f"HTTP {res.status_code}"}
+        data = res.json().get("data", [])
+        models = sorted({str(r.get("id") or "").strip() for r in data if r.get("id")})
+        grouped: dict[str, list[str]] = {}
+        for m in models:
+            prefix = m.split("/", 1)[0] if "/" in m else "lainnya"
+            grouped.setdefault(prefix, []).append(m)
+        payload = {"ok": True, "models": models, "grouped": grouped, "total": len(models)}
+        with _MODELS_CATALOG_LOCK:
+            _MODELS_CATALOG_CACHE[slug] = (now_ts, payload)
+        return payload
+    except Exception as e:
+        return {"ok": False, "models": [], "grouped": {}, "total": 0, "error": str(e)}
+
+
+def probe_instance_model(slug: str, model_name: str | None = None) -> dict:
+    """Uji konektivitas dan latensi model via 9Router dengan ping ringan."""
+    inst = get_instance_by_slug(slug)
+    if not inst:
+        return {"ok": False, "error": "Instance tidak ditemukan"}
+    target_model = (model_name or "").strip() or get_instance_active_model(slug).get("model", "")
+    if not target_model:
+        return {"ok": False, "error": "Model tidak ditentukan"}
+    api_key = _read_router_api_key(slug)
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    endpoint = f"http://127.0.0.1:{inst['router_port']}/v1/chat/completions"
+    t0 = time.monotonic()
+    try:
+        res = requests.post(
+            endpoint,
+            json={"model": target_model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 5},
+            headers=headers,
+            timeout=15,
+        )
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        if res.status_code == 200:
+            return {"ok": True, "model": target_model, "status_code": 200, "latency_ms": latency_ms}
+        err_msg = res.text[:240]
+        try:
+            ej = res.json()
+            err_msg = ej.get("error", {}).get("message") or ej.get("error") or err_msg
+        except Exception:
+            pass
+        return {"ok": False, "model": target_model, "status_code": res.status_code, "latency_ms": latency_ms, "error": str(err_msg)}
+    except Exception as e:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {"ok": False, "model": target_model, "status_code": 0, "latency_ms": latency_ms, "error": str(e)}
+
+
+def sync_active_sessions_model(slug: str, model_name: str) -> int:
+    """Sinkronkan model pada sesi aktif di state.db agar perubahan model langsung berlaku."""
+    state_db = os.path.join(instance_dir(slug), "hermes-data", "state.db")
+    if not os.path.exists(state_db):
+        return 0
+    try:
+        conn = sqlite3.connect(state_db, timeout=10.0)
+        try:
+            has_tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone()
+            if not has_tbl:
+                return 0
+            cur = conn.execute("UPDATE sessions SET model=? WHERE ended_at IS NULL", (model_name,))
+            conn.commit()
+            return cur.rowcount or 0
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+
+
+def list_orphan_containers() -> list[dict]:
+    with db() as c:
+        active = {r["slug"] for r in c.execute("SELECT slug FROM instances").fetchall()}
+    return docker_ops.list_orphan_containers(active)
+
+
+def cleanup_orphan_containers() -> dict:
+    with db() as c:
+        active = {r["slug"] for r in c.execute("SELECT slug FROM instances").fetchall()}
+    return docker_ops.cleanup_orphan_containers(active)
+
+
+# ---------------- Stage 2: Streaming Chat, Agent Test, Memories, Skills, Workspace Files, Telemetry ----------------
+
+def stream_test_chat_instance(slug: str, messages: list[dict]):
+    """Generator SSE untuk streaming respons chat dari 9Router secara real-time."""
+    inst = get_instance_by_slug(slug)
+    if not inst:
+        yield f"data: {json.dumps({'error': 'Instance tidak ditemukan'})}\n\n"
+        return
+    active = get_instance_active_model(slug)
+    model_name = active["model"]
+    endpoint = f"http://127.0.0.1:{inst['router_port']}/v1/chat/completions"
+    api_key = _read_router_api_key(slug)
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    payload = {"model": model_name, "messages": messages, "max_tokens": 1500, "stream": True}
+
+    yield f"data: {json.dumps({'meta': {'model': model_name, 'provider': active.get('provider', '')}})}\n\n"
+    try:
+        with requests.post(endpoint, json=payload, headers=headers, stream=True, timeout=60) as res:
+            if res.status_code != 200:
+                err_msg = res.text[:300]
+                try:
+                    ej = res.json()
+                    err_msg = ej.get("error", {}).get("message") or ej.get("error") or err_msg
+                except Exception:
+                    pass
+                yield f"data: {json.dumps({'error': f'HTTP {res.status_code}: {err_msg}'})}\n\n"
+                return
+
+            ctype = res.headers.get("content-type", "").lower()
+            if "text/event-stream" not in ctype:
+                try:
+                    data = res.json()
+                    ch = data.get("choices", [{}])[0]
+                    text = ch.get("message", {}).get("content") or ch.get("text") or ""
+                    text = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", str(text))
+                    if text:
+                        yield f"data: {json.dumps({'delta': text})}\n\n"
+                except Exception as e:
+                    yield f"data: {json.dumps({'error': str(e)})}\n\n"
+                yield f"data: {json.dumps({'done': True, 'model': model_name})}\n\n"
+                return
+
+            for raw_line in res.iter_lines(decode_unicode=True):
+                if not raw_line:
+                    continue
+                line = raw_line.strip()
+                if not line.startswith("data:"):
+                    continue
+                body_str = line[len("data:"):].strip()
+                if body_str == "[DONE]":
+                    break
+                try:
+                    cdata = json.loads(body_str)
+                    ch = cdata.get("choices", [{}])[0]
+                    delta = ch.get("delta", {}).get("content") or ch.get("text") or ""
+                    if delta:
+                        delta = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", str(delta))
+                        if delta:
+                            yield f"data: {json.dumps({'delta': delta})}\n\n"
+                except Exception:
+                    continue
+            yield f"data: {json.dumps({'done': True, 'model': model_name})}\n\n"
+    except Exception as e:
+        yield f"data: {json.dumps({'error': f'Gagal menghubungi model gateway: {e}'})}\n\n"
+
+
+def test_agent_chat_instance(slug: str, prompt: str) -> dict:
+    """Uji eksekusi Hermes Agent penuh (memuat SOUL.md, memory, & sandbox tools)."""
+    docker_ops.validate_slug(slug)
+    if not docker_ops.ps_one(slug, "hermes"):
+        return {"ok": False, "error": "Container Hermes sedang berhenti."}
+    cname = docker_ops.container_name(slug, "hermes")
+    active = get_instance_active_model(slug)
+    res = docker_ops._run(
+        [docker_ops.DOCKER_BIN, "exec", "-e", "HERMES_HOME=/opt/data",
+         cname, "/opt/hermes/bin/hermes", "chat", "-q", prompt[:3000], "-Q", "--source", "web-test"],
+        timeout=90,
+    )
+    if not res["ok"] and not res["out"].strip():
+        return {"ok": False, "model": active["model"], "error": res["err"] or "Hermes Agent gagal merespon."}
+    reply = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", res["out"] or res["err"] or "").strip()
+    return {"ok": True, "mode": "agent", "model": active["model"], "provider": active.get("provider", ""), "reply": reply}
+
+
+SOUL_PRESETS = [
+    {
+        "id": "admin_tu",
+        "title": "Admin Tata Usaha Sekolah",
+        "desc": "Sopan, terstruktur, bantu guru & staf administrasi, surat, dan rekap data.",
+        "content": (
+            "# Persona Asisten Tata Usaha Digital\n\n"
+            "Kamu adalah asisten Tata Usaha digital yang ramah, teliti, dan profesional.\n\n"
+            "## Gaya Komunikasi\n"
+            "- Gunakan bahasa Indonesia yang sopan, hangat, dan mudah dipahami.\n"
+            "- Jawab langsung ke inti pertanyaan dengan poin-poin atau langkah bernomor.\n"
+            "- Utamakan ketelitian data; jangan pernah mengarang angka atau informasi.\n"
+            "- Jika ada hal administratif penting, ingatkan untuk verifikasi ke pimpinan terkait.\n"
+        ),
+    },
+    {
+        "id": "cs_bisnis",
+        "title": "Customer Service & Penjualan",
+        "desc": "Responsif, persuasif sopan, tanggap keluhan & informasi produk/jasa.",
+        "content": (
+            "# Persona Customer Service Profesional\n\n"
+            "Kamu adalah asisten layanan pelanggan yang sigap, empatik, dan solutif.\n\n"
+            "## Prinsip Pelayanan\n"
+            "- Sapa pelanggan dengan ramah dan sebut nama jika diketahui.\n"
+            "- Berikan jawaban ringkas, jelas, dan tawarkan bantuan lanjutan di akhir.\n"
+            "- Tangani keluhan dengan tenang, minta detail penting tanpa bertele-tele.\n"
+            "- Jangan menjanjikan promo/kebijakan di luar informasi yang diberikan pemilik.\n"
+        ),
+    },
+    {
+        "id": "coding_research",
+        "title": "Asisten Coding, DevOps & Riset",
+        "desc": "Teknis mendalam, terstruktur, langsung ke akar masalah & solusi siap pakai.",
+        "content": (
+            "# Persona Senior Engineering & Research Assistant\n\n"
+            "Kamu adalah asisten teknis untuk pemrograman, server Linux, dan riset mendalam.\n\n"
+            "## Standar Kerja\n"
+            "- Selalu verifikasi fakta, log, atau kode sebelum menyimpulkan.\n"
+            "- Berikan kode yang bersih, aman, dan disertai penjelasan singkat alasan desainnya.\n"
+            "- Utamakan keamanan kredensial dan jangan tampilkan secret dalam output.\n"
+        ),
+    },
+    {
+        "id": "personal_secretary",
+        "title": "Sekretaris Pribadi Produktif",
+        "desc": "Membantu agenda harian, ringkasan catatan, pengingat jadwal, dan draf pesan.",
+        "content": (
+            "# Persona Sekretaris Pribadi\n\n"
+            "Kamu adalah sekretaris pribadi yang cekatan, rapi, dan proaktif.\n\n"
+            "## Fokus Tugas\n"
+            "- Bantu menyusun jadwal, to-do list, dan pengingat penting.\n"
+            "- Rangkum teks atau dokumen panjang menjadi poin tindakan yang jelas.\n"
+            "- Susun draf email/chat profesional sesuai nada yang diminta pengguna.\n"
+        ),
+    },
+]
+
+
+def get_instance_memories(slug: str) -> dict:
+    mem_dir = os.path.join(instance_dir(slug), "hermes-data", "memories")
+    out = {}
+    for fname in ("MEMORY.md", "USER.md"):
+        fpath = os.path.join(mem_dir, fname)
+        if os.path.exists(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                    out[fname] = f.read()
+            except Exception:
+                out[fname] = ""
+        else:
+            out[fname] = ""
+    return out
+
+
+def set_instance_memory(slug: str, filename: str, content: str) -> None:
+    if filename not in ("MEMORY.md", "USER.md"):
+        raise ValueError("File memory tidak valid")
+    if len(content) > 50000:
+        raise ValueError("Konten memory terlalu panjang (maksimal 50.000 karakter)")
+    mem_dir = os.path.join(instance_dir(slug), "hermes-data", "memories")
+    os.makedirs(mem_dir, exist_ok=True)
+    fpath = os.path.join(mem_dir, filename)
+    with open(fpath, "w", encoding="utf-8") as f:
+        f.write(content)
+    try:
+        os.chmod(fpath, 0o600)
+    except Exception:
+        pass
+
+
+def _safe_skills_path(slug: str, rel_path: str) -> str:
+    skills_root = os.path.abspath(os.path.join(instance_dir(slug), "hermes-data", "skills"))
+    clean = rel_path.replace("\\", "/").strip("/")
+    if not clean or ".." in clean.split("/"):
+        raise ValueError("Path skill tidak valid")
+    target = os.path.abspath(os.path.join(skills_root, clean))
+    if not target.startswith(skills_root + os.sep):
+        raise ValueError("Path skill di luar sandbox")
+    return target
+
+
+def list_instance_skills(slug: str) -> list[dict]:
+    skills_root = os.path.abspath(os.path.join(instance_dir(slug), "hermes-data", "skills"))
+    if not os.path.isdir(skills_root):
+        return []
+    skip_dirs = {".archive", ".curator_backups", ".locks", ".hub", "__pycache__"}
+    items = []
+    for root, dirs, files in os.walk(skills_root):
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not d.startswith("."))
+        rel_dir = os.path.relpath(root, skills_root)
+        depth = 0 if rel_dir == "." else len(rel_dir.split(os.sep))
+        if depth > 3:
+            dirs[:] = []
+            continue
+        if "SKILL.md" in files:
+            fpath = os.path.join(root, "SKILL.md")
+            rel_file = os.path.relpath(fpath, skills_root).replace("\\", "/")
+            name = os.path.basename(root)
+            desc = ""
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                    head = f.read(1200)
+                m_name = re.search(r"^name:\s*(.+)$", head, re.M)
+                m_desc = re.search(r"^description:\s*(.+)$", head, re.M)
+                if m_name:
+                    name = m_name.group(1).strip().strip("\"'")
+                if m_desc:
+                    desc = m_desc.group(1).strip().strip("\"'")
+            except Exception:
+                pass
+            items.append({
+                "rel_path": rel_file,
+                "name": name,
+                "description": desc,
+                "category": "" if rel_dir == "." else rel_dir.replace("\\", "/").split("/")[0],
+                "size": os.path.getsize(fpath) if os.path.exists(fpath) else 0,
+            })
+    return sorted(items, key=lambda x: x["rel_path"])
+
+
+def read_instance_skill(slug: str, rel_path: str) -> str:
+    target = _safe_skills_path(slug, rel_path)
+    if not os.path.isfile(target) or not target.endswith(".md"):
+        raise ValueError("File skill tidak ditemukan")
+    with open(target, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def save_instance_skill(slug: str, skill_name: str, content: str, category: str = "") -> str:
+    clean_name = re.sub(r"[^a-z0-9_-]", "-", skill_name.strip().lower()).strip("-")
+    if not clean_name or len(clean_name) > 64:
+        raise ValueError("Nama skill harus huruf kecil/angka/dash (1-64 karakter)")
+    clean_cat = re.sub(r"[^a-z0-9_-]", "-", category.strip().lower()).strip("-") if category else ""
+    rel = f"{clean_cat}/{clean_name}/SKILL.md" if clean_cat else f"{clean_name}/SKILL.md"
+    target = _safe_skills_path(slug, rel)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as f:
+        f.write(content)
+    return rel
+
+
+def delete_instance_skill(slug: str, rel_path: str) -> None:
+    target = _safe_skills_path(slug, rel_path)
+    if not os.path.isfile(target) or os.path.basename(target) != "SKILL.md":
+        raise ValueError("Skill tidak ditemukan")
+    skill_dir = os.path.dirname(target)
+    skills_root = os.path.abspath(os.path.join(instance_dir(slug), "hermes-data", "skills"))
+    if skill_dir != skills_root:
+        shutil.rmtree(skill_dir, ignore_errors=True)
+
+
+def _safe_workspace_path(slug: str, filename: str) -> str:
+    ws_dir = os.path.abspath(os.path.join(instance_dir(slug), "hermes-data", "workspace"))
+    os.makedirs(ws_dir, exist_ok=True)
+    clean_name = os.path.basename(filename.replace("\\", "/")).strip()
+    if not clean_name or clean_name in (".", "..") or clean_name.startswith("."):
+        raise ValueError("Nama file tidak valid")
+    target = os.path.abspath(os.path.join(ws_dir, clean_name))
+    if not target.startswith(ws_dir + os.sep):
+        raise ValueError("Path file di luar workspace")
+    return target
+
+
+def list_workspace_files(slug: str) -> list[dict]:
+    ws_dir = os.path.abspath(os.path.join(instance_dir(slug), "hermes-data", "workspace"))
+    if not os.path.isdir(ws_dir):
+        return []
+    files = []
+    for entry in sorted(os.scandir(ws_dir), key=lambda e: e.name.lower()):
+        if entry.is_file() and not entry.name.startswith("."):
+            st = entry.stat()
+            files.append({
+                "name": entry.name,
+                "size": st.st_size,
+                "size_kb": round(st.st_size / 1024.0, 1),
+                "mtime": datetime.fromtimestamp(st.st_mtime, WITA).strftime("%d %b %Y %H:%M"),
+            })
+    return files
+
+
+def get_instance_telemetry(slug: str) -> dict:
+    """Ambil statistik pemakaian AI & kesehatan provider tanpa membocorkan kredensial."""
+    state_db = os.path.join(instance_dir(slug), "hermes-data", "state.db")
+    router_db = os.path.join(instance_dir(slug), "9router-data", "db", "data.sqlite")
+
+    telemetry = {
+        "sessions_total": 0,
+        "sessions_active": 0,
+        "messages_total": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "tool_calls": 0,
+        "top_models": [],
+        "router_providers": [],
+        "router_total_connections": 0,
+    }
+
+    if os.path.exists(state_db):
+        try:
+            conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            try:
+                has_sess = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone()
+                if has_sess:
+                    row = conn.execute(
+                        """SELECT COUNT(*) as total,
+                                  SUM(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END) as active,
+                                  COALESCE(SUM(message_count), 0) as msgs,
+                                  COALESCE(SUM(input_tokens), 0) as inp,
+                                  COALESCE(SUM(output_tokens), 0) as outp,
+                                  COALESCE(SUM(tool_call_count), 0) as tools
+                           FROM sessions"""
+                    ).fetchone()
+                    if row:
+                        telemetry["sessions_total"] = int(row["total"] or 0)
+                        telemetry["sessions_active"] = int(row["active"] or 0)
+                        telemetry["messages_total"] = int(row["msgs"] or 0)
+                        telemetry["input_tokens"] = int(row["inp"] or 0)
+                        telemetry["output_tokens"] = int(row["outp"] or 0)
+                        telemetry["tool_calls"] = int(row["tools"] or 0)
+                    top = conn.execute(
+                        """SELECT COALESCE(model, 'unknown') as model, COUNT(*) as cnt
+                           FROM sessions GROUP BY model ORDER BY cnt DESC LIMIT 5"""
+                    ).fetchall()
+                    telemetry["top_models"] = [{"model": r["model"], "count": int(r["cnt"])} for r in top]
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    if os.path.exists(router_db):
+        try:
+            conn = sqlite3.connect(f"file:{router_db}?mode=ro", uri=True, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            try:
+                has_pc = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='providerConnections'").fetchone()
+                if has_pc:
+                    rows = conn.execute(
+                        """SELECT provider, COUNT(*) as cnt,
+                                  SUM(CASE WHEN isActive=1 THEN 1 ELSE 0 END) as active_cnt
+                           FROM providerConnections GROUP BY provider ORDER BY active_cnt DESC, cnt DESC"""
+                    ).fetchall()
+                    telemetry["router_providers"] = [
+                        {"provider": r["provider"], "total": int(r["cnt"]), "active": int(r["active_cnt"] or 0)}
+                        for r in rows
+                    ]
+                    telemetry["router_total_connections"] = sum(p["active"] for p in telemetry["router_providers"])
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    return telemetry
+
+
+# ---------------- Stage 3: Auto-Snapshot, Host Health Monitor, Request Queue ----------------
+
+_SNAPSHOT_EXCLUDE_DIRS = {
+    "cache", ".cache", "lazy-packages", "node_modules", ".npm", ".local",
+    "audio_cache", "image_cache", "session", "snapshots", "tools",
+}
+_SNAPSHOT_EXCLUDE_EXTS = {".sock", ".pid", ".lock", ".shm", ".wal"}
+_SNAPSHOT_NAME_RE = re.compile(r"^snapshot-[a-z0-9_-]+-\d{8}_\d{6}\.tar\.gz$")
+
+
+def create_instance_snapshot(slug: str, reason: str = "manual", keep: int = 3) -> dict:
+    """Buat snapshot lokal hermes-data ke instances/<slug>/snapshots/ dan pangkas arsip lama."""
+    import tarfile
+    inst_path = instance_dir(slug)
+    data_path = os.path.join(inst_path, "hermes-data")
+    if not os.path.isdir(data_path):
+        raise ValueError("Data instance belum tersedia")
+    snap_dir = os.path.join(inst_path, "snapshots")
+    os.makedirs(snap_dir, exist_ok=True)
+    clean_reason = re.sub(r"[^a-z0-9_-]", "-", reason.lower()).strip("-") or "manual"
+    ts = datetime.now(WITA).strftime("%Y%m%d_%H%M%S")
+    fname = f"snapshot-{clean_reason}-{ts}.tar.gz"
+    fpath = os.path.join(snap_dir, fname)
+
+    with tarfile.open(fpath, "w:gz") as tar:
+        for root, dirs, files in os.walk(data_path):
+            dirs[:] = [d for d in dirs if d not in _SNAPSHOT_EXCLUDE_DIRS and not d.startswith(".cache")]
+            rel_root = os.path.relpath(root, data_path)
+            arc_dir = os.path.join(f"{slug}-hermes-data", rel_root) if rel_root != "." else f"{slug}-hermes-data"
+            for f in files:
+                if f.startswith("config.yaml.bak.") or any(f.endswith(ext) for ext in _SNAPSHOT_EXCLUDE_EXTS):
+                    continue
+                full_f = os.path.join(root, f)
+                arc_f = os.path.join(arc_dir, f)
+                try:
+                    tar.add(full_f, arcname=arc_f, recursive=False)
+                except (PermissionError, OSError):
+                    pass
+
+    snaps = sorted(
+        [e.name for e in os.scandir(snap_dir) if e.is_file() and _SNAPSHOT_NAME_RE.match(e.name)],
+        reverse=True,
+    )
+    for old_name in snaps[keep:]:
+        try:
+            os.remove(os.path.join(snap_dir, old_name))
+        except OSError:
+            pass
+
+    return {"ok": True, "filename": fname, "size_mb": round(os.path.getsize(fpath) / 1048576.0, 2)}
+
+
+def list_instance_snapshots(slug: str) -> list[dict]:
+    snap_dir = os.path.join(instance_dir(slug), "snapshots")
+    if not os.path.isdir(snap_dir):
+        return []
+    items = []
+    for entry in os.scandir(snap_dir):
+        if entry.is_file() and _SNAPSHOT_NAME_RE.match(entry.name):
+            st = entry.stat()
+            parts = entry.name[:-7].split("-")
+            reason = "-".join(parts[1:-1]) if len(parts) >= 3 else "manual"
+            items.append({
+                "filename": entry.name,
+                "reason": reason,
+                "size_mb": round(st.st_size / 1048576.0, 2),
+                "created_at": datetime.fromtimestamp(st.st_mtime, WITA).strftime("%d %b %Y %H:%M:%S WITA"),
+                "mtime": st.st_mtime,
+            })
+    return sorted(items, key=lambda x: x["mtime"], reverse=True)
+
+
+def get_snapshot_path(slug: str, filename: str) -> str:
+    if not _SNAPSHOT_NAME_RE.match(filename or ""):
+        raise ValueError("Nama file snapshot tidak valid")
+    fpath = os.path.abspath(os.path.join(instance_dir(slug), "snapshots", filename))
+    snap_dir = os.path.abspath(os.path.join(instance_dir(slug), "snapshots"))
+    if not fpath.startswith(snap_dir + os.sep) or not os.path.isfile(fpath):
+        raise ValueError("Snapshot tidak ditemukan")
+    return fpath
+
+
+def restore_instance_snapshot(slug: str, filename: str) -> dict:
+    import tarfile
+    fpath = get_snapshot_path(slug, filename)
+    data_path = os.path.abspath(os.path.join(instance_dir(slug), "hermes-data"))
+    os.makedirs(data_path, exist_ok=True)
+    skip_files = {"models_dev_cache.etag", "models_dev_cache.json", "context_length_cache.yaml"}
+    with tarfile.open(fpath, "r:gz") as tar:
+        for member in tar.getmembers():
+            if not (member.isreg() or member.isdir()):
+                continue
+            parts = member.name.replace("\\", "/").split("/")
+            if len(parts) <= 1:
+                continue
+            rel_parts = parts[1:]
+            if not rel_parts or any(p in ("..", "", ".") for p in rel_parts):
+                continue
+            fname = rel_parts[-1]
+            if fname in skip_files or fname.startswith("config.yaml.bak."):
+                continue
+            member.name = os.path.join(*rel_parts)
+            target_file = os.path.abspath(os.path.join(data_path, member.name))
+            if not target_file.startswith(data_path + os.sep) and target_file != data_path:
+                continue
+            if os.path.exists(target_file) and not os.path.isdir(target_file):
+                try:
+                    os.remove(target_file)
+                except (PermissionError, OSError):
+                    pass
+            try:
+                tar.extract(member, path=data_path)
+            except (PermissionError, OSError):
+                pass
+    instance_action(slug, "restart")
+    return {"ok": True, "filename": filename}
+
+
+def get_host_health() -> dict:
+    """Kumpulkan metrik kesehatan server host secara lintas platform (Linux & Windows)."""
+    import sys
+    health = {
+        "load_1m": "—",
+        "ram_used_gb": 0.0,
+        "ram_total_gb": 0.0,
+        "ram_pct": 0,
+        "swap_used_gb": 0.0,
+        "swap_total_gb": 0.0,
+        "disk_used_gb": 0.0,
+        "disk_total_gb": 0.0,
+        "disk_pct": 0,
+        "caddy_ok": False,
+        "orphans": [],
+        "running_containers": 0,
+    }
+    try:
+        if hasattr(os, "getloadavg"):
+            health["load_1m"] = f"{os.getloadavg()[0]:.2f}"
+    except Exception:
+        pass
+
+    try:
+        if os.path.exists("/proc/meminfo"):
+            mem = {}
+            with open("/proc/meminfo", "r") as f:
+                for line in f:
+                    k, v = line.split(":", 1)
+                    mem[k] = int(v.strip().split()[0]) * 1024
+            total = mem.get("MemTotal", 0)
+            avail = mem.get("MemAvailable", mem.get("MemFree", 0))
+            used = max(0, total - avail)
+            health["ram_total_gb"] = round(total / (1024**3), 1)
+            health["ram_used_gb"] = round(used / (1024**3), 1)
+            health["ram_pct"] = int(round((used / total) * 100)) if total else 0
+
+            stotal = mem.get("SwapTotal", 0)
+            sfree = mem.get("SwapFree", 0)
+            sused = max(0, stotal - sfree)
+            health["swap_total_gb"] = round(stotal / (1024**3), 1)
+            health["swap_used_gb"] = round(sused / (1024**3), 1)
+        elif sys.platform == "win32":
+            import ctypes
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                total = stat.ullTotalPhys
+                used = max(0, total - stat.ullAvailPhys)
+                health["ram_total_gb"] = round(total / (1024**3), 1)
+                health["ram_used_gb"] = round(used / (1024**3), 1)
+                health["ram_pct"] = int(stat.dwMemoryLoad)
+    except Exception:
+        pass
+
+    try:
+        du = shutil.disk_usage(BASE_DIR)
+        health["disk_total_gb"] = round(du.total / (1024**3), 1)
+        health["disk_used_gb"] = round(du.used / (1024**3), 1)
+        health["disk_pct"] = int(round((du.used / du.total) * 100)) if du.total else 0
+    except Exception:
+        pass
+
+    try:
+        r = requests.get("http://127.0.0.1:2019/config/", timeout=1.0)
+        health["caddy_ok"] = r.status_code == 200
+    except Exception:
+        health["caddy_ok"] = False
+
+    try:
+        r_ps = docker_ops._run([docker_ops.DOCKER_BIN, "ps", "-q", "--filter", "name=^dockerman-"], timeout=10)
+        if r_ps["ok"]:
+            health["running_containers"] = len([ln for ln in r_ps["out"].splitlines() if ln.strip()])
+    except Exception:
+        pass
+
+    try:
+        health["orphans"] = list_orphan_containers()
+    except Exception:
+        health["orphans"] = []
+
+    return health
+
+
+def create_instance_request(name: str, contact: str, desired_slug: str, plan_id: str = "starter", notes: str = "") -> int:
+    name_clean = re.sub(r"\s+", " ", (name or "").strip())[:80]
+    contact_clean = re.sub(r"\s+", " ", (contact or "").strip())[:100]
+    slug_clean = re.sub(r"[^a-z0-9-]", "-", (desired_slug or "").strip().lower()).strip("-")[:30]
+    if not name_clean or not contact_clean:
+        raise ValueError("Nama lengkap dan kontak WhatsApp/Telegram wajib diisi.")
+    if not slug_clean or not re.match(r"^[a-z][a-z0-9-]{1,30}$", slug_clean):
+        raise ValueError("Nama workspace harus diawali huruf kecil, panjang 2-31 karakter (a-z, 0-9, -).")
+    if get_instance_by_slug(slug_clean):
+        raise ValueError(f"Nama workspace '{slug_clean}' sudah dipakai. Silakan pilih nama lain.")
+    with db() as c:
+        existing = c.execute(
+            "SELECT id FROM instance_requests WHERE desired_slug=? AND status='pending'", (slug_clean,)
+        ).fetchone()
+        if existing:
+            raise ValueError(f"Permintaan untuk workspace '{slug_clean}' sedang dalam antrean tinjauan.")
+        cur = c.execute(
+            """INSERT INTO instance_requests(name, contact, desired_slug, plan_id, notes, status, created_at)
+               VALUES(?,?,?,?,?,'pending',?)""",
+            (name_clean, contact_clean, slug_clean, plan_id or "starter", (notes or "").strip()[:500], now()),
+        )
+        return int(cur.lastrowid)
+
+
+def list_instance_requests(status: str | None = None) -> list[dict]:
+    q = "SELECT * FROM instance_requests"
+    args: tuple = ()
+    if status in ("pending", "approved", "rejected"):
+        q += " WHERE status=?"
+        args = (status,)
+    q += " ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, id DESC LIMIT 50"
+    with db() as c:
+        rows = [dict(r) for r in c.execute(q, args).fetchall()]
+    for r in rows:
+        try:
+            dt = datetime.fromisoformat(r["created_at"])
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc).astimezone(WITA)
+            else:
+                dt = dt.astimezone(WITA)
+            r["created_label"] = dt.strftime("%d %b %Y %H:%M WITA")
+        except Exception:
+            r["created_label"] = r.get("created_at", "")
+    return rows
+
+
+def approve_instance_request(req_id: int, admin_username: str, plan_duration: str = "1m") -> dict:
+    with db() as c:
+        req = c.execute("SELECT * FROM instance_requests WHERE id=?", (req_id,)).fetchone()
+        if not req:
+            raise ValueError("Permintaan tidak ditemukan")
+        req = dict(req)
+        if req["status"] != "pending":
+            raise ValueError("Permintaan sudah diproses sebelumnya")
+
+    slug = req["desired_slug"]
+    base_user = re.sub(r"[^a-z0-9_]", "_", slug)[:20]
+    if len(base_user) < 3:
+        base_user = f"user_{base_user}"
+    username = base_user
+    suffix = 1
+    while get_user(username):
+        suffix += 1
+        username = f"{base_user[:16]}_{suffix}"
+
+    uid, user_pw = create_user(username, None, "user")
+    expires_at = calculate_expiry(plan_duration)
+    info = create_instance(slug, uid, expires_at=expires_at)
+
+    with db() as c:
+        c.execute(
+            "UPDATE pricing_plans SET stock = MAX(0, stock - 1) WHERE id=? AND stock > 0",
+            (req["plan_id"],),
+        )
+        c.execute(
+            """UPDATE instance_requests
+               SET status='approved', reviewed_at=?, reviewed_by=?, review_note=?
+               WHERE id=?""",
+            (now(), admin_username, f"user={username} slug={slug} plan={plan_duration}", req_id),
+        )
+    return {
+        "ok": True,
+        "username": username,
+        "user_password": user_pw,
+        "slug": slug,
+        "dash_password": info["dash_password"],
+        "router_password": info["router_password"],
+        "hermes_port": info["hermes_port"],
+        "router_port": info["router_port"],
+        "expiry_label": get_expiry_info(expires_at)["label"],
+    }
+
+
+def reject_instance_request(req_id: int, admin_username: str, reason: str = "") -> None:
+    with db() as c:
+        req = c.execute("SELECT status FROM instance_requests WHERE id=?", (req_id,)).fetchone()
+        if not req:
+            raise ValueError("Permintaan tidak ditemukan")
+        if req["status"] != "pending":
+            raise ValueError("Permintaan sudah diproses")
+        c.execute(
+            "UPDATE instance_requests SET status='rejected', reviewed_at=?, reviewed_by=?, review_note=? WHERE id=?",
+            (now(), admin_username, (reason or "").strip()[:200], req_id),
+        )
+
 

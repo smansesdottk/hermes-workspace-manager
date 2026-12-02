@@ -31,7 +31,7 @@ except ImportError:
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor"))
 import qrcode
 import requests
-from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask import Flask, Response, abort, flash, redirect, render_template, request, send_file, session, stream_with_context, url_for
 from flask_wtf.csrf import CSRFProtect
 from markupsafe import escape
 from werkzeug.exceptions import HTTPException
@@ -250,12 +250,97 @@ def dashboard():
         users = manager.list_users()
         audits = manager.list_audit(40)
         plans = manager.list_pricing_plans(active_only=False)
+        host_health = manager.get_host_health()
+        requests_queue = manager.list_instance_requests()
     else:
         insts = manager.list_instances(u["id"])
         users = []
         audits = []
         plans = []
-    return render_template("dashboard.html", me=u, instances=insts, users=users, audits=audits, plans=plans)
+        host_health = None
+        requests_queue = []
+    return render_template(
+        "dashboard.html",
+        me=u,
+        instances=insts,
+        users=users,
+        audits=audits,
+        plans=plans,
+        host_health=host_health,
+        requests_queue=requests_queue,
+    )
+
+
+_request_rate_limits: dict[str, list[float]] = {}
+
+
+@app.route("/request-access", methods=["POST"])
+def submit_access_request():
+    if request.form.get("website", "").strip():
+        flash("Permintaan diterima.")
+        return redirect(url_for("home", _anchor="kontak"))
+
+    ip = _client_ip()
+    now_ts = time.time()
+    with _rate_limits_lock:
+        hist = [t for t in _request_rate_limits.get(ip, []) if now_ts - t < 600]
+        if len(hist) >= 5:
+            flash("Terlalu banyak permintaan dari IP ini. Silakan tunggu beberapa menit.")
+            return redirect(url_for("home", _anchor="kontak"))
+        hist.append(now_ts)
+        _request_rate_limits[ip] = hist
+
+    try:
+        req_id = manager.create_instance_request(
+            request.form.get("name", ""),
+            request.form.get("contact", ""),
+            request.form.get("desired_slug", ""),
+            request.form.get("plan_id", "starter"),
+            request.form.get("notes", ""),
+        )
+        manager.audit("public", "request_access", f"id={req_id} slug={request.form.get('desired_slug', '')} ip={ip}")
+        flash("Permintaan pembuatan workspace berhasil dikirim! Admin akan segera meninjau dan menghubungi Anda.")
+    except ValueError as e:
+        flash(f"Gagal mengirim permintaan: {e}")
+    return redirect(url_for("home", _anchor="kontak"))
+
+
+@app.route("/admin/system/cleanup-orphans", methods=["POST"])
+def admin_cleanup_orphans():
+    admin = require_admin()
+    res = manager.cleanup_orphan_containers()
+    manager.audit(admin["username"], "cleanup_orphans", f"removed={len(res['removed'])} nets={len(res['removed_networks'])}")
+    flash(f"Pembersihan selesai: {len(res['removed'])} container yatim & {len(res['removed_networks'])} network dihapus.")
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/admin/requests/<int:req_id>/approve", methods=["POST"])
+def admin_approve_request(req_id: int):
+    admin = require_admin()
+    plan_duration = request.form.get("plan", "1m").strip().lower()
+    try:
+        res = manager.approve_instance_request(req_id, admin["username"], plan_duration=plan_duration)
+        manager.audit(admin["username"], "approve_request", f"id={req_id} slug={res['slug']} user={res['username']}")
+        flash(
+            f"Permintaan #{req_id} disetujui! Akun: {res['username']} (Password Panel: {res['user_password']}) — "
+            f"Instance: {res['slug']} http://127.0.0.1:{res['hermes_port']} (Masa aktif: {res['expiry_label']})"
+        )
+    except Exception as e:
+        flash(f"Gagal menyetujui permintaan #{req_id}: {e}")
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/admin/requests/<int:req_id>/reject", methods=["POST"])
+def admin_reject_request(req_id: int):
+    admin = require_admin()
+    reason = request.form.get("reason", "").strip()
+    try:
+        manager.reject_instance_request(req_id, admin["username"], reason)
+        manager.audit(admin["username"], "reject_request", f"id={req_id} reason={reason}")
+        flash(f"Permintaan #{req_id} telah ditolak.")
+    except Exception as e:
+        flash(f"Gagal menolak permintaan #{req_id}: {e}")
+    return redirect(url_for("dashboard"))
 
 
 @app.route("/admin/pricing/<plan_id>", methods=["POST"])
@@ -536,7 +621,153 @@ def instance_page(slug: str):
 def instance_settings_page(slug: str):
     u, inst = _owned_instance(slug)
     detail = manager.instance_detail(inst)
-    return render_template("settings.html", me=u, inst=inst, d=detail, active_tab="settings")
+    return render_template(
+        "settings.html",
+        me=u,
+        inst=inst,
+        d=detail,
+        active_tab="settings",
+        soul_presets=manager.SOUL_PRESETS,
+        memories=manager.get_instance_memories(slug),
+        skills=manager.list_instance_skills(slug),
+        ws_files=manager.list_workspace_files(slug),
+        snapshots=manager.list_instance_snapshots(slug),
+    )
+
+
+@app.route("/i/<slug>/telemetry")
+def instance_telemetry(slug: str):
+    _owned_instance(slug)
+    return manager.get_instance_telemetry(slug)
+
+
+@app.route("/i/<slug>/memories", methods=["POST"])
+def instance_update_memory(slug: str):
+    u, inst = _owned_instance(slug)
+    filename = request.form.get("filename", "MEMORY.md").strip()
+    content = request.form.get("content", "")
+    try:
+        manager.set_instance_memory(slug, filename, content)
+        manager.audit(u["username"], "update_memory", f"{slug}:{filename}")
+        flash(f"File {filename} berhasil diperbarui.")
+    except ValueError as e:
+        flash(f"Gagal menyimpan memory: {e}")
+    return redirect(url_for("instance_settings_page", slug=slug))
+
+
+@app.route("/i/<slug>/skills/read")
+def instance_skill_read(slug: str):
+    _owned_instance(slug)
+    rel_path = request.args.get("path", "")
+    try:
+        return {"ok": True, "path": rel_path, "content": manager.read_instance_skill(slug, rel_path)}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}, 400
+
+
+@app.route("/i/<slug>/skills/save", methods=["POST"])
+def instance_skill_save(slug: str):
+    u, inst = _owned_instance(slug)
+    skill_name = request.form.get("skill_name", "").strip()
+    category = request.form.get("category", "").strip()
+    content = request.form.get("content", "")
+    try:
+        rel = manager.save_instance_skill(slug, skill_name, content, category=category)
+        manager.audit(u["username"], "save_skill", f"{slug}:{rel}")
+        flash(f"Skill '{rel}' berhasil disimpan.")
+    except ValueError as e:
+        flash(f"Gagal menyimpan skill: {e}")
+    return redirect(url_for("instance_settings_page", slug=slug))
+
+
+@app.route("/i/<slug>/skills/delete", methods=["POST"])
+def instance_skill_delete(slug: str):
+    u, inst = _owned_instance(slug)
+    rel_path = request.form.get("rel_path", "").strip()
+    try:
+        manager.delete_instance_skill(slug, rel_path)
+        manager.audit(u["username"], "delete_skill", f"{slug}:{rel_path}")
+        flash(f"Skill '{rel_path}' dihapus.")
+    except ValueError as e:
+        flash(f"Gagal menghapus skill: {e}")
+    return redirect(url_for("instance_settings_page", slug=slug))
+
+
+@app.route("/i/<slug>/files/upload", methods=["POST"])
+def instance_file_upload(slug: str):
+    u, inst = _owned_instance(slug)
+    f = request.files.get("workspace_file")
+    if not f or not f.filename:
+        flash("Pilih file yang ingin diunggah ke workspace.")
+        return redirect(url_for("instance_settings_page", slug=slug))
+    try:
+        target = manager._safe_workspace_path(slug, f.filename)
+        f.save(target)
+        manager.audit(u["username"], "upload_workspace_file", f"{slug}:{os.path.basename(target)}")
+        flash(f"File '{os.path.basename(target)}' berhasil diunggah ke /opt/data/workspace/.")
+    except Exception as e:
+        flash(f"Gagal mengunggah file: {e}")
+    return redirect(url_for("instance_settings_page", slug=slug))
+
+
+@app.route("/i/<slug>/files/download/<path:filename>")
+def instance_file_download(slug: str, filename: str):
+    _owned_instance(slug)
+    try:
+        target = manager._safe_workspace_path(slug, filename)
+        if not os.path.isfile(target):
+            abort(404)
+        return send_file(target, as_attachment=True, download_name=os.path.basename(target))
+    except ValueError:
+        abort(400)
+
+
+@app.route("/i/<slug>/files/delete/<path:filename>", methods=["POST"])
+def instance_file_delete(slug: str, filename: str):
+    u, inst = _owned_instance(slug)
+    try:
+        target = manager._safe_workspace_path(slug, filename)
+        if os.path.isfile(target):
+            os.remove(target)
+            manager.audit(u["username"], "delete_workspace_file", f"{slug}:{os.path.basename(target)}")
+            flash(f"File '{os.path.basename(target)}' dihapus dari workspace.")
+    except Exception as e:
+        flash(f"Gagal menghapus file: {e}")
+    return redirect(url_for("instance_settings_page", slug=slug))
+
+
+@app.route("/i/<slug>/snapshots/create", methods=["POST"])
+def instance_snapshot_create(slug: str):
+    u, inst = _owned_instance(slug)
+    try:
+        res = manager.create_instance_snapshot(slug, reason="manual")
+        manager.audit(u["username"], "create_snapshot", f"{slug}:{res['filename']}")
+        flash(f"Snapshot '{res['filename']}' ({res['size_mb']} MB) berhasil dibuat.")
+    except Exception as e:
+        flash(f"Gagal membuat snapshot: {e}")
+    return redirect(url_for("instance_settings_page", slug=slug))
+
+
+@app.route("/i/<slug>/snapshots/download/<filename>")
+def instance_snapshot_download(slug: str, filename: str):
+    _owned_instance(slug)
+    try:
+        fpath = manager.get_snapshot_path(slug, filename)
+        return send_file(fpath, as_attachment=True, download_name=filename)
+    except ValueError:
+        abort(404)
+
+
+@app.route("/i/<slug>/snapshots/restore/<filename>", methods=["POST"])
+def instance_snapshot_restore(slug: str, filename: str):
+    u, inst = _owned_instance(slug)
+    try:
+        manager.restore_instance_snapshot(slug, filename)
+        manager.audit(u["username"], "restore_snapshot", f"{slug}:{filename}")
+        flash(f"Snapshot '{filename}' berhasil dipulihkan dan instance dimuat ulang.")
+    except Exception as e:
+        flash(f"Gagal memulihkan snapshot: {e}")
+    return redirect(url_for("instance_settings_page", slug=slug))
 
 
 
@@ -643,6 +874,7 @@ def instance_links(slug: str):
     if not r_url:
         r_url = f"http://127.0.0.1:{inst['router_port']}"
 
+    include_logs = request.args.get("logs", "0") == "1"
     return {
         "status": manager.refresh_status(slug),
         "hermes_url": h_url,
@@ -654,8 +886,8 @@ def instance_links(slug: str):
         "stats_hermes": docker_ops.stats_line(docker_ops.container_name(slug, "hermes")),
         "stats_router": docker_ops.stats_line(docker_ops.container_name(slug, "9router")),
         "disk": docker_ops.disk_usage(manager.instance_dir(slug)),
-        "logs_hermes": docker_ops.logs(slug, "hermes", 100),
-        "logs_router": docker_ops.logs(slug, "9router", 100),
+        "logs_hermes": docker_ops.logs(slug, "hermes", 100) if include_logs else "",
+        "logs_router": docker_ops.logs(slug, "9router", 100) if include_logs else "",
     }
 
 
@@ -666,7 +898,22 @@ def instance_links(slug: str):
 def instance_channels(slug: str):
     _, inst = _owned_instance(slug)
     try:
-        return _hermes_json(inst, "get", "/api/messaging/platforms")
+        data = _hermes_json(inst, "get", "/api/messaging/platforms")
+        if request.args.get("full") == "1":
+            return data
+        slim = []
+        for p in data.get("platforms", []):
+            if not isinstance(p, dict):
+                continue
+            slim.append({
+                "id": p.get("id", ""),
+                "name": p.get("name", p.get("id", "")),
+                "enabled": bool(p.get("enabled")),
+                "configured": bool(p.get("configured")),
+                "state": p.get("state", "unknown"),
+                "error_message": p.get("error_message") or "",
+            })
+        return {"ok": True, "platforms": slim}
     except (ValueError, RuntimeError) as e:
         return {"error": str(e)}, 502
 
@@ -804,6 +1051,13 @@ def instance_restore(slug: str):
         inst_path = manager.instance_dir(slug)
         data_path = os.path.abspath(os.path.join(inst_path, "hermes-data"))
         os.makedirs(data_path, exist_ok=True)
+
+        # Buat auto-snapshot sebelum menimpa data saat restore
+        try:
+            if os.listdir(data_path):
+                manager.create_instance_snapshot(slug, reason="pre-restore")
+        except Exception:
+            pass
         
         # Ekstrak tarfile dengan proteksi Zip-Slip, Symlink Traversal, dan File Node berbahaya
         with tarfile.open(fileobj=file.stream, mode="r:gz") as tar:
@@ -956,6 +1210,23 @@ def set_instance_model(slug: str):
         return {"error": str(e)}, 502
 
 
+@app.route("/i/<slug>/models/catalog")
+def instance_models_catalog(slug: str):
+    _owned_instance(slug)
+    force = request.args.get("refresh") == "1"
+    return manager.get_router_models_catalog(slug, force_refresh=force)
+
+
+@app.route("/i/<slug>/models/probe", methods=["POST"])
+def instance_model_probe(slug: str):
+    u, _ = _owned_instance(slug)
+    body = request.get_json(silent=True) or {}
+    target_model = str(body.get("model", "")).strip() or None
+    res = manager.probe_instance_model(slug, target_model)
+    manager.audit(u["username"], "probe_model", f"{slug}:{res.get('model','')} ok={res.get('ok')}")
+    return res, (200 if res.get("ok") else 502)
+
+
 @app.route("/i/<slug>/models/quick-set", methods=["POST"])
 def quick_set_model(slug: str):
     u, inst = _owned_instance(slug)
@@ -982,9 +1253,10 @@ def quick_set_model(slug: str):
         
         with open(cfg_path, "w", encoding="utf-8") as f:
             yaml.dump(cfg, f, default_flow_style=False, allow_unicode=True)
-            
+
+        synced = manager.sync_active_sessions_model(slug, model_name)
         manager.audit(u["username"], "quick_set_model", f"{slug}:{model_name}")
-        return {"ok": True, "model": model_name}
+        return {"ok": True, "model": model_name, "sessions_synced": synced}
     except Exception as e:
         return {"error": str(e)}, 500
 
@@ -1092,8 +1364,8 @@ def model_test_chat(slug: str):
         _chat_rate_limits[key] = timestamps
 
     body = request.get_json(silent=True) or {}
+    mode = str(body.get("mode", "model")).strip().lower()
 
-    
     # Dukung pengiriman string tunggal atau array riwayat percakapan
     messages = body.get("messages")
     if not messages:
@@ -1113,11 +1385,54 @@ def model_test_chat(slug: str):
     else:
         return {"error": "Format data chat tidak valid"}, 400
     
-    manager.audit(u["username"], "test_chat", slug)
-    result = manager.test_chat_instance(slug, messages)
+    manager.audit(u["username"], "test_chat", f"{slug}:{mode}")
+    if mode == "agent":
+        last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), messages[-1]["content"])
+        result = manager.test_agent_chat_instance(slug, last_user)
+    else:
+        result = manager.test_chat_instance(slug, messages)
     if result["ok"]:
         return result
     return result, 502
+
+
+@app.route("/i/<slug>/model/chat/stream", methods=["POST"])
+def model_test_chat_stream(slug: str):
+    u, inst = _owned_instance(slug)
+    now_ts = time.time()
+    cutoff = now_ts - CHAT_LIMIT_WINDOW_SEC
+    key = f"{u['id']}:{slug}"
+    with _rate_limits_lock:
+        timestamps = [t for t in _chat_rate_limits.get(key, []) if t > cutoff]
+        if len(timestamps) >= CHAT_LIMIT_MAX_PER_MIN:
+            return {"error": "Pengiriman pesan terlalu cepat. Silakan tunggu 1 menit."}, 429
+        timestamps.append(now_ts)
+        _chat_rate_limits[key] = timestamps
+
+    body = request.get_json(silent=True) or {}
+    messages = body.get("messages")
+    if not messages:
+        single_msg = str(body.get("message", "")).strip()
+        if not single_msg:
+            return {"error": "Pesan tidak boleh kosong"}, 400
+        messages = [{"role": "user", "content": single_msg}]
+    elif isinstance(messages, list):
+        sanitized = []
+        for m in messages:
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant", "system") and m.get("content"):
+                sanitized.append({"role": m["role"], "content": str(m["content"])[:4000]})
+        if not sanitized:
+            return {"error": "Riwayat percakapan tidak valid"}, 400
+        messages = sanitized[-12:]
+    else:
+        return {"error": "Format data chat tidak valid"}, 400
+
+    manager.audit(u["username"], "test_chat_stream", slug)
+    return Response(
+        stream_with_context(manager.stream_test_chat_instance(slug, messages)),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 

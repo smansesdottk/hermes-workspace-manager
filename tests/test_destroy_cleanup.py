@@ -40,13 +40,16 @@ def test_destroy_cleans_orphan_record_when_containers_are_absent(monkeypatch, tm
     assert manager.get_instance_by_slug("orphan") is None
 
 
-def test_reconcile_stops_tunnel_for_deleted_instance(monkeypatch):
+def test_reconcile_stops_tunnel_for_deleted_instance(monkeypatch, tmp_path):
     class Child:
         def __init__(self): self.terminated = False
         def poll(self): return None
         def terminate(self): self.terminated = True
 
     child = Child()
+    monkeypatch.setattr(tunnel_supervisor, "CADDYFILE_PATH", tmp_path / "Caddyfile", raising=False)
+    monkeypatch.setattr(tunnel_supervisor, "CADDY_BIN", "/nonexistent/caddy", raising=False)
+    monkeypatch.setattr(tunnel_supervisor, "LAST_CONFIG_CONTENT", "", raising=False)
     monkeypatch.setattr(tunnel_supervisor.manager, "list_instances", lambda: [])
     tunnel_supervisor.CHILDREN.clear()
     tunnel_supervisor.CHILDREN[("deleted", "hermes")] = child
