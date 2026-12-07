@@ -210,7 +210,7 @@
                 </form>
               </td>
               <td style="text-align:right;white-space:nowrap">
-                <form method="post" action="{{url_for('admin_update_instance_containers',slug=i.slug)}}" data-heavy="1" data-loader-msg="Memperbarui container {{ i.slug }}..." onsubmit="return confirm('Update instance {{i.slug}} ke versi image terbaru? (Data percakapan & database tetap aman)')" style="display:inline">
+                <form method="post" action="{{url_for('admin_update_instance_containers',slug=i.slug)}}" onsubmit="return confirm('Update instance {{i.slug}} ke versi image terbaru? Proses berjalan di background & data tetap aman.')" style="display:inline">
                   <button type="submit" class="ghost" style="padding:4px 9px;font-size:11.5px;color:var(--acc2);border-color:rgba(130,143,255,.3)" title="Update container ke image master terbaru">🔄 Update</button>
                 </form>
                 <form method="post" action="{{url_for('admin_destroy',slug=i.slug)}}" data-heavy="1" data-loader-msg="Menghapus instance {{ i.slug }}..." onsubmit="return confirm('Hapus instance {{i.slug}}? PERHATIAN: Tindakan ini permanen.')" style="display:inline-flex;align-items:center;gap:5px;margin-left:4px">

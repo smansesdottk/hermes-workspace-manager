@@ -79,7 +79,7 @@
         <span class="kv" style="font-size:12px;font-weight:600">Pembaruan Container</span>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <button type="button" class="ghost" id="btn-check-version" style="font-size:12px;padding:6px 11px">🔍 Cek Versi</button>
-          <form method="post" id="form-user-update" action="{{url_for('instance_action',slug=inst.slug)}}" data-heavy="1" data-loader-msg="Memperbarui container workspace (data tetap aman)..." onsubmit="return confirm('Update instance ke versi image Hermes & 9Router terbaru? Seluruh riwayat dan data percakapan Anda tetap tersimpan aman.')" hidden>
+          <form method="post" id="form-user-update" action="{{url_for('instance_action',slug=inst.slug)}}" hidden>
             <input type="hidden" name="do" value="update">
             <button type="submit" class="ghost" style="color:#a7f3d0;border-color:rgba(16,185,129,.4);background:rgba(16,185,129,.12);font-weight:600;padding:6px 12px;font-size:12px">✨ Update Sekarang</button>
           </form>
@@ -742,10 +742,99 @@ if(serviceCreds){
   if(serviceCreds.open) loadInstanceCredentials(false);
 }
 
-// Version check handler otomatis saat load
+// Version check & async update status handler
 const checkVerBtn = document.getElementById('btn-check-version');
 const updateForm = document.getElementById('form-user-update');
 const verResult = document.getElementById('version-check-result');
+let updatePoller = null;
+
+function renderUpdateProgress(st){
+  if(!st || !verResult) return;
+  if(st.running){
+    verResult.hidden = false;
+    verResult.innerHTML = `<div style="color:var(--acc2);font-weight:600">⏳ ${escapeHtml(st.message || 'Memperbarui container di background...')}</div><div class="kv" style="font-size:11.5px;margin-top:3px">Proses berjalan di server tanpa memutus halaman. Jangan khawatir, data tetap aman.</div>`;
+    if(updateForm){
+      updateForm.hidden = false;
+      const b = updateForm.querySelector('button');
+      if(b){ b.disabled = true; b.textContent = '⏳ Memperbarui…'; }
+    }
+    if(checkVerBtn) checkVerBtn.disabled = true;
+  }
+}
+
+async function pollUpdateStatus(){
+  clearTimeout(updatePoller);
+  try{
+    let r = await fetch(`/i/${slug}/update-status`);
+    if(!r.ok){
+      updatePoller = setTimeout(pollUpdateStatus, 3000);
+      return;
+    }
+    let st = await r.json();
+    if(st.running){
+      renderUpdateProgress(st);
+      updatePoller = setTimeout(pollUpdateStatus, 2500);
+    } else {
+      if(checkVerBtn) checkVerBtn.disabled = false;
+      if(updateForm){
+        const b = updateForm.querySelector('button');
+        if(b){ b.disabled = false; b.textContent = '✨ Update Sekarang'; }
+      }
+      if(st.ok === true){
+        showToast(st.message || 'Instance berhasil di-update!');
+        if(verResult){
+          verResult.hidden = false;
+          verResult.innerHTML = `<div style="color:var(--ok);font-weight:600">✓ ${escapeHtml(st.message || 'Instance berhasil di-update!')}</div>`;
+        }
+        refreshLiveState();
+        setTimeout(() => runVersionCheck(true), 1200);
+      } else if(st.ok === false){
+        showToast(st.message || 'Gagal memperbarui instance', 'err');
+        if(verResult){
+          verResult.hidden = false;
+          verResult.innerHTML = `<div style="color:var(--err);font-weight:600">⚠️ ${escapeHtml(st.message || 'Gagal memperbarui instance')}</div>`;
+        }
+      }
+    }
+  } catch(e){
+    updatePoller = setTimeout(pollUpdateStatus, 4000);
+  }
+}
+
+if(updateForm){
+  updateForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    if(!confirm('Update instance ke versi image Hermes & 9Router terbaru? Seluruh riwayat dan data percakapan Anda tetap tersimpan aman.')){
+      return;
+    }
+    const btn = updateForm.querySelector('button');
+    if(btn){ btn.disabled = true; btn.textContent = '⏳ Memulai…'; }
+    if(checkVerBtn) checkVerBtn.disabled = true;
+    try{
+      let resp = await fetch(updateForm.action, {
+        method: 'POST',
+        headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'fetch' },
+        body: new FormData(updateForm)
+      });
+      let data = await resp.json();
+      if(!resp.ok || data.ok === false){
+        throw new Error(data.error || data.message || `HTTP ${resp.status}`);
+      }
+      renderUpdateProgress({ running: true, message: data.message });
+      showToast('Pembaruan dimulai di background', 'warn');
+      clearTimeout(updatePoller);
+      updatePoller = setTimeout(pollUpdateStatus, 2000);
+    } catch(err){
+      if(btn){ btn.disabled = false; btn.textContent = '✨ Update Sekarang'; }
+      if(checkVerBtn) checkVerBtn.disabled = false;
+      showToast(err.message || 'Gagal memulai update', 'err');
+      if(verResult){
+        verResult.hidden = false;
+        verResult.innerHTML = `<div style="color:var(--err);font-weight:600">⚠️ ${escapeHtml(err.message || 'Gagal memulai update')}</div>`;
+      }
+    }
+  });
+}
 
 async function runVersionCheck(silent=false){
   if(checkVerBtn && !silent){
@@ -757,6 +846,12 @@ async function runVersionCheck(silent=false){
     let r = await fetch(`/i/${slug}/version-check`);
     if(!r.ok) throw new Error('Gagal membaca info versi');
     let data = await r.json();
+    if(data.update_status && data.update_status.running){
+      renderUpdateProgress(data.update_status);
+      clearTimeout(updatePoller);
+      updatePoller = setTimeout(pollUpdateStatus, 2500);
+      return;
+    }
     if(data.has_update){
       let details = [];
       let parts = [];
@@ -778,7 +873,7 @@ async function runVersionCheck(silent=false){
       if(updateForm){
         updateForm.hidden = false;
         let btn = updateForm.querySelector('button');
-        if(btn) btn.textContent = `✨ Update ${parts.join(' & ')} ke Versi Terbaru`;
+        if(btn){ btn.disabled = false; btn.textContent = `✨ Update ${parts.join(' & ')} ke Versi Terbaru`; }
       }
     } else {
       if(verResult && !silent){
@@ -795,7 +890,7 @@ async function runVersionCheck(silent=false){
   } finally {
     if(checkVerBtn && !silent){
       checkVerBtn.disabled = false;
-      checkVerBtn.textContent = '🔍 Cek Versi Terbaru';
+      checkVerBtn.textContent = '🔍 Cek Versi';
     }
   }
 }

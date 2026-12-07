@@ -525,12 +525,9 @@ def admin_destroy(slug: str):
 def admin_update_instance_containers(slug: str):
     admin = require_admin()
     try:
-        res = manager.update_instance_containers(slug)
+        res = manager.trigger_instance_update_async(slug)
         manager.audit(admin["username"], "admin_update_instance_containers", slug)
-        if res.get("ok"):
-            flash(f"Instance '{slug}' berhasil di-update ke versi image terbaru!")
-        else:
-            flash(f"Gagal meng-update '{slug}': {res.get('error')}")
+        flash(res["message"])
     except Exception as e:
         flash(f"Error update '{slug}': {e}")
     return redirect(url_for("dashboard"))
@@ -579,7 +576,15 @@ def admin_seeds_versions():
 @app.route("/i/<slug>/version-check")
 def instance_version_check(slug: str):
     _owned_instance(slug)
-    return manager.get_instance_version_info(slug)
+    info = manager.get_instance_version_info(slug)
+    info["update_status"] = manager.get_instance_update_status(slug)
+    return info
+
+
+@app.route("/i/<slug>/update-status")
+def instance_update_status(slug: str):
+    _owned_instance(slug)
+    return manager.get_instance_update_status(slug)
 
 
 
@@ -846,21 +851,29 @@ def instance_action(slug: str):
     if action not in ("start", "stop", "restart", "update"):
         abort(400)
         
+    want_json = request.headers.get("X-Requested-With") == "fetch" or "application/json" in request.headers.get("Accept", "")
+
     # Rate limit aksi instance (minimal jeda 1.5 detik antar aksi untuk mencegah race condition)
     now_ts = time.monotonic()
     with _rate_limits_lock:
         last_ts = _action_rate_limits.get(slug, 0.0)
         if now_ts - last_ts < ACTION_MIN_INTERVAL_SEC:
+            if want_json:
+                return {"ok": False, "error": "Mohon tunggu sejenak sebelum melakukan aksi berikutnya."}, 429
             flash("Mohon tunggu sejenak sebelum melakukan aksi berikutnya.")
             return redirect(url_for("instance_page", slug=slug))
         _action_rate_limits[slug] = now_ts
 
     if action == "update":
         try:
-            r = manager.update_instance_containers(slug)
+            r = manager.trigger_instance_update_async(slug)
             manager.audit(u["username"], "user_update_instance_containers", slug)
-            flash("Instance berhasil di-update ke versi terbaru!" if r["ok"] else f"Gagal update: {r.get('error')}")
+            if want_json:
+                return r, 202
+            flash(r["message"])
         except Exception as e:
+            if want_json:
+                return {"ok": False, "error": str(e)}, 400
             flash(f"Gagal update: {e}")
         return redirect(url_for("instance_page", slug=slug))
 

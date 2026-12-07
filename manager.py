@@ -879,7 +879,7 @@ def instance_action(slug: str, action: str) -> dict:
 
 
 
-def update_instance_containers(slug: str) -> dict:
+def update_instance_containers(slug: str, progress_cb=None) -> dict:
     """Update/recreate container instance secara selektif (hanya service yang usang) atau penuh tanpa menghapus data."""
     inst = get_instance_by_slug(slug)
     if not inst:
@@ -891,6 +891,9 @@ def update_instance_containers(slug: str) -> dict:
     compose_path = os.path.join(d, "compose.yaml")
     if not os.path.exists(compose_path):
         raise RuntimeError("File compose.yaml instance tidak ditemukan")
+
+    if progress_cb:
+        progress_cb("Memeriksa konfigurasi & versi image terbaru...")
 
     # Pastikan HERMES_PYTHON mengarah ke venv interpreter agar TUI chat web tidak crash
     try:
@@ -915,23 +918,33 @@ def update_instance_containers(slug: str) -> dict:
     if h_upd or not r_upd:
         try:
             if os.path.isdir(os.path.join(d, "hermes-data")):
+                if progress_cb:
+                    progress_cb("Membuat snapshot cadangan (pre-update)...")
                 create_instance_snapshot(slug, reason="pre-update")
         except Exception:
             pass
 
     updated_services = []
     if h_upd and not r_upd:
+        if progress_cb:
+            progress_cb("Memperbarui container Hermes Agent...")
         r = docker_ops.compose(d, "up", "-d", "--no-deps", "--force-recreate", "hermes", timeout=300)
         updated_services = ["hermes"]
     elif r_upd and not h_upd:
+        if progress_cb:
+            progress_cb("Memperbarui container 9Router Gateway...")
         r = docker_ops.compose(d, "up", "-d", "--no-deps", "--force-recreate", "9router", timeout=300)
         updated_services = ["9router"]
     else:
+        if progress_cb:
+            progress_cb("Memperbarui container Hermes Agent & 9Router...")
         docker_ops.compose(d, "down", timeout=180)
         r = docker_ops.compose(d, "up", "-d", timeout=300)
         updated_services = ["hermes", "9router"]
 
     if r["ok"]:
+        if progress_cb:
+            progress_cb("Memverifikasi status layanan & koneksi container...")
         _ensure_all_up(slug)
         if "hermes" in updated_services:
             try:
@@ -948,6 +961,93 @@ def update_instance_containers(slug: str) -> dict:
         "slug": slug,
         "updated_services": updated_services,
         "error": r.get("err"),
+    }
+
+
+_instance_update_states: dict[str, dict] = {}
+_instance_update_lock = threading.Lock()
+
+
+def get_instance_update_status(slug: str) -> dict:
+    with _instance_update_lock:
+        st = _instance_update_states.get(slug)
+        if not st:
+            return {
+                "running": False,
+                "ok": None,
+                "message": "",
+                "updated_services": [],
+                "started_at": None,
+                "finished_at": None,
+            }
+        return dict(st)
+
+
+def trigger_instance_update_async(slug: str) -> dict:
+    """Jalankan update container instance tunggal di background thread agar bebas timeout Cloudflare."""
+    inst = get_instance_by_slug(slug)
+    if not inst:
+        raise ValueError("instance tidak ditemukan")
+    if is_instance_expired(inst.get("expires_at", "lifetime")):
+        raise ValueError("Instance yang sudah kedaluwarsa tidak dapat di-update. Perpanjang masa aktif terlebih dahulu.")
+
+    with _instance_update_lock:
+        cur = _instance_update_states.get(slug)
+        if cur and cur.get("running"):
+            return {
+                "ok": True,
+                "running": True,
+                "already_running": True,
+                "message": cur.get("message") or "Pembaruan container sedang berjalan di background.",
+            }
+        _instance_update_states[slug] = {
+            "running": True,
+            "ok": None,
+            "message": "Memulai pembaruan container di background...",
+            "updated_services": [],
+            "started_at": now(),
+            "finished_at": None,
+        }
+
+    def _set_msg(msg: str):
+        with _instance_update_lock:
+            if slug in _instance_update_states:
+                _instance_update_states[slug]["message"] = msg
+
+    def _worker():
+        try:
+            res = update_instance_containers(slug, progress_cb=_set_msg)
+            svcs = ", ".join(res.get("updated_services") or []) or "container"
+            msg = (
+                f"Instance '{slug}' berhasil di-update ({svcs}) ke versi terbaru!"
+                if res.get("ok")
+                else f"Gagal meng-update '{slug}': {res.get('error') or 'unknown error'}"
+            )
+            with _instance_update_lock:
+                _instance_update_states[slug] = {
+                    "running": False,
+                    "ok": bool(res.get("ok")),
+                    "message": msg,
+                    "updated_services": res.get("updated_services") or [],
+                    "started_at": _instance_update_states.get(slug, {}).get("started_at"),
+                    "finished_at": now(),
+                }
+        except Exception as e:
+            with _instance_update_lock:
+                _instance_update_states[slug] = {
+                    "running": False,
+                    "ok": False,
+                    "message": f"Error update '{slug}': {e}",
+                    "updated_services": [],
+                    "started_at": _instance_update_states.get(slug, {}).get("started_at"),
+                    "finished_at": now(),
+                }
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {
+        "ok": True,
+        "running": True,
+        "message": f"Pembaruan container '{slug}' dimulai di background. Pantau progresnya di halaman ini.",
     }
 
 
@@ -2206,7 +2306,7 @@ def create_instance_snapshot(slug: str, reason: str = "manual", keep: int = 3) -
     fname = f"snapshot-{clean_reason}-{ts}.tar.gz"
     fpath = os.path.join(snap_dir, fname)
 
-    with tarfile.open(fpath, "w:gz") as tar:
+    with tarfile.open(fpath, "w:gz", compresslevel=1) as tar:
         for root, dirs, files in os.walk(data_path):
             dirs[:] = [d for d in dirs if d not in _SNAPSHOT_EXCLUDE_DIRS and not d.startswith(".cache")]
             rel_root = os.path.relpath(root, data_path)
