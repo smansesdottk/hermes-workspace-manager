@@ -837,6 +837,7 @@ if(updateForm){
 }
 
 async function runVersionCheck(silent=false){
+  let isUpdating = false;
   if(checkVerBtn && !silent){
     checkVerBtn.disabled = true;
     checkVerBtn.textContent = 'Mengecek…';
@@ -847,6 +848,7 @@ async function runVersionCheck(silent=false){
     if(!r.ok) throw new Error('Gagal membaca info versi');
     let data = await r.json();
     if(data.update_status && data.update_status.running){
+      isUpdating = true;
       renderUpdateProgress(data.update_status);
       clearTimeout(updatePoller);
       updatePoller = setTimeout(pollUpdateStatus, 2500);
@@ -889,7 +891,7 @@ async function runVersionCheck(silent=false){
     if(verResult && !silent){ verResult.hidden = false; verResult.textContent = 'Error: ' + err.message; }
   } finally {
     if(checkVerBtn && !silent){
-      checkVerBtn.disabled = false;
+      checkVerBtn.disabled = isUpdating;
       checkVerBtn.textContent = '🔍 Cek Versi';
     }
   }
