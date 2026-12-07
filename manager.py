@@ -11,6 +11,8 @@ import re
 import secrets
 import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -914,13 +916,13 @@ def update_instance_containers(slug: str, progress_cb=None) -> dict:
     h_upd = bool(ver.get("hermes_update"))
     r_upd = bool(ver.get("router_update"))
 
-    # Buat auto-snapshot jika container Hermes ikut di-recreate
+    # Buat auto-snapshot ringan (core config/state/memories/skills/sessions) jika container Hermes ikut di-recreate
     if h_upd or not r_upd:
         try:
             if os.path.isdir(os.path.join(d, "hermes-data")):
                 if progress_cb:
-                    progress_cb("Membuat snapshot cadangan (pre-update)...")
-                create_instance_snapshot(slug, reason="pre-update")
+                    progress_cb("Membuat snapshot cadangan cepat (pre-update)...")
+                create_instance_snapshot(slug, reason="pre-update", lightweight=True)
         except Exception:
             pass
 
@@ -968,9 +970,41 @@ _instance_update_states: dict[str, dict] = {}
 _instance_update_lock = threading.Lock()
 
 
+def _update_status_file(slug: str) -> str:
+    return os.path.join(instance_dir(slug), ".update_status.json")
+
+
+def _save_instance_update_state(slug: str, st: dict) -> None:
+    _instance_update_states[slug] = dict(st)
+    try:
+        fpath = _update_status_file(slug)
+        if os.path.isdir(os.path.dirname(fpath)):
+            tmp = fpath + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(st, f)
+            os.replace(tmp, fpath)
+    except OSError:
+        pass
+
+
 def get_instance_update_status(slug: str) -> dict:
     with _instance_update_lock:
         st = _instance_update_states.get(slug)
+        if not st:
+            fpath = _update_status_file(slug)
+            if os.path.isfile(fpath):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        disk_st = json.load(f)
+                    if isinstance(disk_st, dict):
+                        if disk_st.get("running") and disk_st.get("pid") != os.getpid():
+                            disk_st["running"] = False
+                            disk_st["ok"] = False
+                            disk_st["message"] = "Proses update sebelumnya terhenti saat server restart. Silakan klik Update lagi."
+                            _save_instance_update_state(slug, disk_st)
+                        st = disk_st
+                except Exception:
+                    st = None
         if not st:
             return {
                 "running": False,
@@ -980,7 +1014,7 @@ def get_instance_update_status(slug: str) -> dict:
                 "started_at": None,
                 "finished_at": None,
             }
-        return dict(st)
+        return {k: v for k, v in st.items() if k != "pid"}
 
 
 def trigger_instance_update_async(slug: str) -> dict:
@@ -1000,19 +1034,23 @@ def trigger_instance_update_async(slug: str) -> dict:
                 "already_running": True,
                 "message": cur.get("message") or "Pembaruan container sedang berjalan di background.",
             }
-        _instance_update_states[slug] = {
+        init_st = {
             "running": True,
             "ok": None,
             "message": "Memulai pembaruan container di background...",
             "updated_services": [],
             "started_at": now(),
             "finished_at": None,
+            "pid": os.getpid(),
         }
+        _save_instance_update_state(slug, init_st)
 
     def _set_msg(msg: str):
         with _instance_update_lock:
-            if slug in _instance_update_states:
-                _instance_update_states[slug]["message"] = msg
+            cur = _instance_update_states.get(slug)
+            if cur:
+                cur["message"] = msg
+                _save_instance_update_state(slug, cur)
 
     def _worker():
         try:
@@ -1024,24 +1062,28 @@ def trigger_instance_update_async(slug: str) -> dict:
                 else f"Gagal meng-update '{slug}': {res.get('error') or 'unknown error'}"
             )
             with _instance_update_lock:
-                _instance_update_states[slug] = {
+                prev = _instance_update_states.get(slug, {})
+                _save_instance_update_state(slug, {
                     "running": False,
                     "ok": bool(res.get("ok")),
                     "message": msg,
                     "updated_services": res.get("updated_services") or [],
-                    "started_at": _instance_update_states.get(slug, {}).get("started_at"),
+                    "started_at": prev.get("started_at"),
                     "finished_at": now(),
-                }
+                    "pid": os.getpid(),
+                })
         except Exception as e:
             with _instance_update_lock:
-                _instance_update_states[slug] = {
+                prev = _instance_update_states.get(slug, {})
+                _save_instance_update_state(slug, {
                     "running": False,
                     "ok": False,
                     "message": f"Error update '{slug}': {e}",
                     "updated_services": [],
-                    "started_at": _instance_update_states.get(slug, {}).get("started_at"),
+                    "started_at": prev.get("started_at"),
                     "finished_at": now(),
-                }
+                    "pid": os.getpid(),
+                })
 
     threading.Thread(target=_worker, daemon=True).start()
     return {
@@ -2292,8 +2334,17 @@ _SNAPSHOT_EXCLUDE_EXTS = {".sock", ".pid", ".lock", ".shm", ".wal"}
 _SNAPSHOT_NAME_RE = re.compile(r"^snapshot-[a-z0-9_-]+-\d{8}_\d{6}\.tar\.gz$")
 
 
-def create_instance_snapshot(slug: str, reason: str = "manual", keep: int = 3) -> dict:
-    """Buat snapshot lokal hermes-data ke instances/<slug>/snapshots/ dan pangkas arsip lama."""
+_SNAPSHOT_CORE_ITEMS = [
+    "SOUL.md", "config.yaml", ".env", "auth.json", "channel_directory.json",
+    "gateway_state.json", "install_id", "tui-theme-boot.json",
+    "state.db", "kanban.db", "shared-state.db",
+    "memories", "skills", "cron", "sessions", "pairing", "platforms",
+    "whatsapp", "telegram", "wisdom", "plugins", "hooks", "plans", "state", "vault",
+]
+
+
+def create_instance_snapshot(slug: str, reason: str = "manual", keep: int = 3, lightweight: bool = False) -> dict:
+    """Buat snapshot lokal hermes-data ke instances/<slug>/snapshots/ secara atomik & non-blocking."""
     import tarfile
     inst_path = instance_dir(slug)
     data_path = os.path.join(inst_path, "hermes-data")
@@ -2305,21 +2356,101 @@ def create_instance_snapshot(slug: str, reason: str = "manual", keep: int = 3) -
     ts = datetime.now(WITA).strftime("%Y%m%d_%H%M%S")
     fname = f"snapshot-{clean_reason}-{ts}.tar.gz"
     fpath = os.path.join(snap_dir, fname)
+    tmp_fpath = fpath + ".tmp"
 
-    with tarfile.open(fpath, "w:gz", compresslevel=1) as tar:
-        for root, dirs, files in os.walk(data_path):
-            dirs[:] = [d for d in dirs if d not in _SNAPSHOT_EXCLUDE_DIRS and not d.startswith(".cache")]
-            rel_root = os.path.relpath(root, data_path)
-            arc_dir = os.path.join(f"{slug}-hermes-data", rel_root) if rel_root != "." else f"{slug}-hermes-data"
-            for f in files:
-                if f.startswith("config.yaml.bak.") or any(f.endswith(ext) for ext in _SNAPSHOT_EXCLUDE_EXTS):
-                    continue
-                full_f = os.path.join(root, f)
-                arc_f = os.path.join(arc_dir, f)
-                try:
-                    tar.add(full_f, arcname=arc_f, recursive=False)
-                except (PermissionError, OSError):
+    try:
+        tar_bin = shutil.which("tar") if sys.platform != "win32" else None
+        if tar_bin:
+            excludes = [f"--exclude={d}" for d in _SNAPSHOT_EXCLUDE_DIRS] + [
+                "--exclude=.cache*", "--exclude=*.sock", "--exclude=*.pid",
+                "--exclude=*.lock", "--exclude=*.shm", "--exclude=*.wal",
+                "--exclude=config.yaml.bak.*",
+            ]
+            if lightweight:
+                targets = [
+                    f"hermes-data/{item}"
+                    for item in _SNAPSHOT_CORE_ITEMS
+                    if os.path.exists(os.path.join(data_path, item))
+                ]
+                if not targets:
+                    targets = ["hermes-data/SOUL.md"] if os.path.exists(os.path.join(data_path, "SOUL.md")) else []
+            else:
+                targets = ["hermes-data"]
+
+            if targets:
+                cmd = [
+                    tar_bin,
+                    "--ignore-failed-read",
+                    "--warning=no-file-changed",
+                    "-C", inst_path,
+                    f"--transform=s,^hermes-data,{slug}-hermes-data,",
+                    *excludes,
+                    "-I", "gzip -1",
+                    "-cf", tmp_fpath,
+                    *targets,
+                ]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                if res.returncode not in (0, 1) or not os.path.isfile(tmp_fpath):
+                    raise RuntimeError(f"tar snapshot gagal: {(res.stderr or '').strip()[:200]}")
+            else:
+                with tarfile.open(tmp_fpath, "w:gz", compresslevel=1):
                     pass
+        else:
+            count = 0
+            with tarfile.open(tmp_fpath, "w:gz", compresslevel=1) as tar:
+                if lightweight:
+                    for item in _SNAPSHOT_CORE_ITEMS:
+                        full_item = os.path.join(data_path, item)
+                        if not os.path.exists(full_item):
+                            continue
+                        if os.path.isfile(full_item):
+                            try:
+                                tar.add(full_item, arcname=os.path.join(f"{slug}-hermes-data", item), recursive=False)
+                            except (PermissionError, OSError):
+                                pass
+                            count += 1
+                            if count % 5 == 0:
+                                time.sleep(0)
+                        elif os.path.isdir(full_item):
+                            for root, dirs, files in os.walk(full_item):
+                                dirs[:] = [d for d in dirs if d not in _SNAPSHOT_EXCLUDE_DIRS and not d.startswith(".cache")]
+                                rel_root = os.path.relpath(root, data_path)
+                                arc_dir = os.path.join(f"{slug}-hermes-data", rel_root)
+                                for f in files:
+                                    if f.startswith("config.yaml.bak.") or any(f.endswith(ext) for ext in _SNAPSHOT_EXCLUDE_EXTS):
+                                        continue
+                                    try:
+                                        tar.add(os.path.join(root, f), arcname=os.path.join(arc_dir, f), recursive=False)
+                                    except (PermissionError, OSError):
+                                        pass
+                                    count += 1
+                                    if count % 5 == 0:
+                                        time.sleep(0)
+                else:
+                    for root, dirs, files in os.walk(data_path):
+                        dirs[:] = [d for d in dirs if d not in _SNAPSHOT_EXCLUDE_DIRS and not d.startswith(".cache")]
+                        rel_root = os.path.relpath(root, data_path)
+                        arc_dir = os.path.join(f"{slug}-hermes-data", rel_root) if rel_root != "." else f"{slug}-hermes-data"
+                        for f in files:
+                            if f.startswith("config.yaml.bak.") or any(f.endswith(ext) for ext in _SNAPSHOT_EXCLUDE_EXTS):
+                                continue
+                            full_f = os.path.join(root, f)
+                            arc_f = os.path.join(arc_dir, f)
+                            try:
+                                tar.add(full_f, arcname=arc_f, recursive=False)
+                            except (PermissionError, OSError):
+                                pass
+                            count += 1
+                            if count % 5 == 0:
+                                time.sleep(0)
+
+        os.replace(tmp_fpath, fpath)
+    finally:
+        if os.path.exists(tmp_fpath):
+            try:
+                os.remove(tmp_fpath)
+            except OSError:
+                pass
 
     snaps = sorted(
         [e.name for e in os.scandir(snap_dir) if e.is_file() and _SNAPSHOT_NAME_RE.match(e.name)],
